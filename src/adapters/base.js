@@ -10,6 +10,7 @@
  *   status(force)  -> { state: 'online' | 'limited' | 'offline', detail, resetsAt?, usage? }
  *   generate({ system, prompt, files, plan, model, signal, onDelta }) -> { text, tokensIn, tokensOut }
  *   login()        optional, starts the official sign-in flow
+ *   setKey(key)    optional, checks and stores the user's own key
  *
  * `files` are PDFs and images as { name, mime, data }. An adapter that can't send
  * them throws. `plan` is only a hint for scripted members; the prompt has it too.

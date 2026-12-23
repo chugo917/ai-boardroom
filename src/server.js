@@ -25,6 +25,7 @@ const NEW_ROOM = [
   { name: 'Claude-A', adapter: 'claude-code', model: 'sonnet' },
   { name: 'Claude-B', adapter: 'claude-code', model: 'sonnet' },
   { name: 'GPT', adapter: 'codex-cli', model: 'default' },
+  { name: 'Gemini', adapter: 'gemini', model: 'gemini-helium' },
 ];
 
 class HttpError extends Error {
@@ -66,6 +67,7 @@ export function createApp({ store, adapters }) {
       id: a.id, label: a.label, company: a.company, models: a.models, canLogin: !!a.login, status: await a.status(force),
     })));
   }
+  const connected = async (id) => adapters.has(id) && !(await adapters.get(id).status()).needsKey;
   const roomsChanged = () => emit({ type: 'rooms' });
   const membersChanged = (roomId) => emit({ type: 'members', roomId });
 
@@ -79,11 +81,19 @@ export function createApp({ store, adapters }) {
       await a.login();
       emit({ type: 'adapters' });
     }],
+    ['POST', /^\/api\/adapters\/([\w-]+)\/key$/, async ([id], body) => {
+      const a = adapters.get(id);
+      if (!a?.setKey) bad('这个成员不需要 key');
+      const key = text(body.key, 'key', 300);
+      if (!/^[\x21-\x7e]+$/.test(key)) bad('key 里有空格或中文，请重新复制');
+      await a.setKey(key);
+      emit({ type: 'adapters' });
+    }],
 
-    ['POST', /^\/api\/rooms$/, (_, body) => {
+    ['POST', /^\/api\/rooms$/, async (_, body) => {
       // Without a name, the room is named after its first message.
       const room = body.name ? store.createRoom(text(body.name, '聊天室名称', 40)) : store.createRoom('新聊天室', true);
-      for (const m of NEW_ROOM) if (adapters.has(m.adapter)) store.addMember(room.id, m);
+      for (const m of NEW_ROOM) if (await connected(m.adapter)) store.addMember(room.id, m);
       roomsChanged();
       return room;
     }],
@@ -247,7 +257,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 
   const store = new Store(path.join(dataDir, 'boardroom.db'));
   store.deleteUnsentFiles();
-  const { server } = createApp({ store, adapters: createAdapters({ cwd }) });
+  const { server } = createApp({ store, adapters: createAdapters({ cwd, dataDir }) });
   server.on('error', async (e) => {
     if (e.code === 'EADDRINUSE') {
       const running = await fetch(`${url}api/health`).then((r) => r.json()).catch(() => null);

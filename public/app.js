@@ -74,6 +74,7 @@ function dayName(ms) {
 }
 /** A moment in the future, such as "今天 20:15" or "12月27日 08:52". */
 const when = (ms) => `${new Date(ms).toDateString() === new Date().toDateString() ? '今天' : new Date(ms).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' })} ${clock(ms)} `;
+const geminiNeedsKey = () => !!S.adapters.find((a) => a.id === 'gemini')?.status.needsKey;
 const adapterOf = (m) => S.adapters.find((a) => a.id === m?.adapter);
 const modelOf = (m) => adapterOf(m)?.models.find((x) => x.id === m.model)?.label.replace(/（.*/, '') ?? '';
 const memberById = (id) => S.members.find((m) => m.id === id);
@@ -309,6 +310,7 @@ function renderMembers() {
 }
 
 function renderUsage() {
+  $('connect-gemini').hidden = !geminiNeedsKey();
   const bar = (label, v) => {
     if (v == null) return null;
     const fill = el('i');
@@ -318,7 +320,8 @@ function renderUsage() {
   $('usage').replaceChildren(...S.adapters.filter((a) => a.company && (a.id === 'claude-code' || S.members.some((m) => m.adapter === a.id))).flatMap(({ id, status: st }) => [
     el('p', { textContent: st.state === 'limited' ? `${st.detail}，${when(st.resetsAt)}恢复` : st.detail }),
     st.state !== 'limited' && bar('5 小时', st.usage?.fiveHour), st.state !== 'limited' && bar('每周', st.usage?.sevenDay),
-    !st.usage && st.state === 'online' && el('p', { className: 'muted', textContent: '发言后显示用量' }),
+    id !== 'gemini' && !st.usage && st.state === 'online' && el('p', { className: 'muted', textContent: '发言后显示用量' }),
+    st.needsKey && el('button', { className: 'link', textContent: '重新填写 key', onclick: connectGemini }),
     st.needsLogin && id === 'claude-code' && el('button', { className: 'primary', textContent: '登录 Claude', onclick: login }),
   ]).filter(Boolean), el('button', { className: 'link', textContent: '刷新额度', onclick: attempt(() => loadAdapters(true)) }));
 }
@@ -700,6 +703,17 @@ function editMember(m) {
   });
 }
 $('add-member').onclick = () => editMember(null);
+function connectGemini() {
+  $('gemini-key').value = '';
+  openForm($('gemini-dialog'), async () => {
+    const roomId = S.room.id;
+    await api('POST', '/adapters/gemini/key', { key: $('gemini-key').value.trim() });
+    $('gemini-key').value = '';
+    if (!S.members.some((m) => m.adapter === 'gemini') && !S.members.some((m) => m.name === 'Gemini')) await api('POST', `/rooms/${roomId}/members`, { name: 'Gemini', adapter: 'gemini' });
+    toast('Gemini 已连接，并加入了这个聊天室');
+  });
+}
+$('connect-gemini').onclick = connectGemini;
 
 const saveRoom = attempt(async (patch) => { Object.assign(S.room, await api('PATCH', `/rooms/${S.room.id}`, patch)); renderSettings(); });
 $('mode').onchange = (e) => saveRoom({ mode: e.target.value });

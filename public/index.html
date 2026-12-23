@@ -69,6 +69,7 @@
   <aside id="side" aria-label="成员和讨论设置">
     <header><h3>成员</h3><button id="add-member" class="link">添加成员</button></header>
     <ul id="member-list"></ul>
+    <button id="connect-gemini" hidden><b>连接 Gemini</b><span>用谷歌的免费 key，让不同公司的 AI 一起讨论</span></button>
     <h3>回应方式</h3>
     <fieldset id="mode">
       <legend>回应方式</legend>
@@ -99,6 +100,22 @@
     <label class="check" id="member-enabled-row"><input type="checkbox" id="member-enabled">参加讨论</label>
     <p class="error" role="alert"></p>
     <div class="actions"><button type="button" id="member-delete" class="danger">移除成员</button><span class="grow"></span><button type="button" class="cancel">取消</button><button class="primary" type="submit">保存</button></div>
+  </form>
+</dialog>
+
+<dialog id="gemini-dialog">
+  <form method="dialog">
+    <h3>连接 Gemini</h3>
+    <ol>
+      <li>打开<a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">谷歌的 key 页面</a>，用你的谷歌账号登录。</li>
+      <li>点 Create API key，复制生成的 key。</li>
+      <li>粘贴到下面。</li>
+    </ol>
+    <label>Gemini API key<input id="gemini-key" type="password" maxlength="300" required autocomplete="off" spellcheck="false"></label>
+    <p class="notice">免费版的聊天内容会被谷歌用来改进产品，可能有人工查看，所以不要发机密内容。谷歌的条款写明它面向专业或商业用途，不面向普通消费者。不要在谷歌那边绑定付款方式，这样就不会扣费。</p>
+    <p class="muted">key 只保存在这台电脑上。</p>
+    <p class="error" role="alert"></p>
+    <div class="actions"><button type="button" class="cancel">取消</button><button class="primary" type="submit">连接</button></div>
   </form>
 </dialog>
 

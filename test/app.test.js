@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { deflateRawSync } from 'node:zlib';
 import { AdapterError } from '../src/adapters/base.js';
 import { createClaudeCode, subscriptionEnv } from '../src/adapters/claude-code.js';
+import { createGemini, nextReset } from '../src/adapters/gemini.js';
 import { createSimulated } from '../src/adapters/simulated.js';
 import { chatgptEnv, createCodexCli } from '../src/adapters/codex-cli.js';
 import { KEEP_RECENT } from '../src/context.js';
@@ -321,6 +322,48 @@ test('codex: used-up quota, API keys and pause', async () => {
   await slow.status();
   setTimeout(() => c.abort(), 300);
   await assert.rejects(ask(slow, { signal: c.signal }), { code: 'aborted' });
+});
+
+test('gemini: key check, streaming, limits and pause', async (t) => {
+  let reply;
+  let sent;
+  const sse = (...events) => events.map((e) => `event: ${e.event_type}\ndata: ${JSON.stringify(e)}\n\n`).join('') + 'event: done\ndata: [DONE]\n\n';
+  const google = http.createServer(async (req, res) => {
+    const ok = req.headers['x-goog-api-key'] === 'good';
+    if (!ok) { res.writeHead(401); return res.end('{"error":{"code":"authentication","message":"x"}}'); }
+    if (req.url === '/models') return res.end('{}');
+    let body = '';
+    for await (const c of req) body += c;
+    sent = JSON.parse(body);
+    reply(res);
+  });
+  await new Promise((r) => google.listen(0, '127.0.0.1', r));
+  t.after(() => { google.close(); google.closeAllConnections(); });
+  const keyFile = path.join(mkdtempSync(path.join(tmpdir(), 'boardroom-')), 'key.txt');
+  const make = () => createGemini({ keyFile, base: `http://127.0.0.1:${google.address().port}` });
+  const a = make();
+  assert.equal((await a.status()).needsKey, true);
+  await assert.rejects(a.setKey('bad'), /不接受/);
+  assert.equal((await make().status()).needsKey, true); // a bad key is not stored
+  await a.setKey('good');
+  assert.equal((await make().status()).state, 'online');
+
+  reply = (res) => res.end(sse({ event_type: 'step.delta', delta: { type: 'thought_summary', content: {} } },
+    { event_type: 'step.delta', delta: { type: 'text', text: '你' } }, { event_type: 'step.delta', delta: { type: 'text', text: '好' } },
+    { event_type: 'interaction.completed', interaction: { usage: { total_input_tokens: 5, total_output_tokens: 2, total_thought_tokens: 1 } } }));
+  let streamed = '';
+  const r = await a.generate({ system: 's', prompt: 'p', model: 'gemini-helium', files: [{ name: 'a.pdf', mime: 'application/pdf', data: Buffer.from('x') }], onDelta: (d) => { streamed += d; } });
+  assert.deepEqual([r, streamed], [{ text: '你好', tokensIn: 5, tokensOut: 3 }, '你好']);
+  assert.deepEqual([sent.store, sent.input.map((i) => i.type)], [false, ['document', 'text']]);
+
+  reply = (res) => res.write('event: x\n\n');
+  const c = new AbortController();
+  setTimeout(() => c.abort(), 100);
+  await assert.rejects(ask(a, { signal: c.signal }), { code: 'aborted' });
+  reply = (res) => { res.writeHead(429); res.end('{"error":{"code":"quota_exceeded","message":"x"}}'); };
+  await assert.rejects(ask(a), { code: 'limited' });
+  assert.equal((await a.status()).state, 'limited');
+  assert.equal(nextReset(new Date('2026-12-23T07:30:00Z')), Date.parse('2026-12-23T08:00:00Z'));
 });
 
 test('claude: abort ends the process', async () => {

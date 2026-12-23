@@ -226,7 +226,15 @@ li.user .files { justify-content: flex-end; }
 /* Members and discussion */
 #side { overflow-y: auto; padding: 10px 18px 16px; }
 #side > header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; height: 38px; }
-#member-list { display: grid; gap: 8px; margin-bottom: 26px; }
+#member-list { display: grid; gap: 8px; }
+#side > h3 { margin-top: 26px; }
+#connect-gemini { width: 100%; margin-top: 8px; text-align: left; white-space: normal; background: none; border: 1.5px dashed var(--line); border-radius: 16px; padding: 11px 14px; }
+#connect-gemini:hover { background: var(--hover); }
+#connect-gemini b { display: block; color: var(--accent); }
+#connect-gemini span { display: block; font-size: 13px; line-height: 1.5; color: var(--muted); }
+#gemini-dialog ol { list-style: decimal; padding-left: 1.4em; margin-bottom: 16px; }
+#gemini-dialog a { color: var(--accent); }
+#gemini-dialog .notice { font-size: 13px; background: var(--raised); border-radius: 12px; padding: 10px 14px; margin-bottom: 8px; }
 #member-list li { background: var(--card); border-radius: 16px; padding: 12px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
 #member-list .open { display: flex; align-items: center; gap: 12px; background: none; padding: 0; text-align: left; border-radius: 10px; }
 #member-list b { display: block; font-weight: 600; line-height: 1.4; }
