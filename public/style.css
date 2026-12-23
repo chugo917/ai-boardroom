@@ -265,6 +265,9 @@ li.user .files { justify-content: flex-end; }
 #member-list small { display: block; font-size: .89rem; line-height: 1.4; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
 #member-list small.limited { color: var(--warn); white-space: normal; }
 #member-list small:is(.thinking, .searching, .working, .replying, .summarizing, .retrying) { color: var(--accent); white-space: normal; }
+#member-list li, #member-list .open { cursor: grab; user-select: none; }
+#member-list li.dragging, #member-list li.dragging * { cursor: grabbing; }
+#member-list li.dragging { box-shadow: 0 6px 20px rgb(0 0 0 / .18); outline: 2px solid var(--accent); }
 #member-list .off { opacity: .55; }
 #member-list .say { font-size: .89rem; padding: 5px 12px; border-radius: 20px; }
 fieldset { border: 0; padding: 3px; margin: 10px 0 8px; display: flex; background: light-dark(#dde0e8, #1a1e26); border-radius: 13px; }

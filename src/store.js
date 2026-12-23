@@ -56,6 +56,7 @@ const ADDED = [
   ['rooms', 'web', 'INTEGER NOT NULL DEFAULT 1'], // members may look things up online
   ['rooms', 'work', 'INTEGER NOT NULL DEFAULT 0'], // members may work in work_dir
   ['rooms', 'work_dir', "TEXT NOT NULL DEFAULT ''"],
+  ['members', 'position', 'INTEGER NOT NULL DEFAULT 0'], // the order the user put them in
   ['messages', 'changes', 'TEXT'], // JSON { copy, files, undone }, what the turn changed in work_dir
   ['rooms', 'run', 'TEXT'], // JSON, the work in progress, so a restart doesn't lose it
   ['messages', 'model', "TEXT NOT NULL DEFAULT ''"], // label of the model that wrote it
@@ -97,7 +98,7 @@ export class Store {
   rooms() {
     return this.db.prepare('SELECT * FROM rooms ORDER BY updated_at DESC, id DESC').all().map((r) => {
       const last = this.db.prepare('SELECT * FROM messages WHERE room_id = ? ORDER BY id DESC LIMIT 1').get(r.id);
-      return { ...toRoom(r), members: this.members(r.id).filter((m) => m.enabled).map(({ name, adapter }) => ({ name, adapter })), preview: last ? previewOf(toMessage(last)) : '' };
+      return { ...toRoom(r), members: this.members(r.id).filter((m) => m.enabled).map(({ id, name, adapter }) => ({ id, name, adapter })), preview: last ? previewOf(toMessage(last)) : '' };
     });
   }
 
@@ -129,13 +130,14 @@ export class Store {
   deleteRoom(id) { this.db.prepare('DELETE FROM rooms WHERE id = ?').run(id); }
 
   // Members
-  members(roomId) { return this.db.prepare('SELECT * FROM members WHERE room_id = ? ORDER BY id').all(roomId).map(toMember); }
+  members(roomId) { return this.db.prepare('SELECT * FROM members WHERE room_id = ? ORDER BY position, id').all(roomId).map(toMember); }
 
   member(id) { return toMember(this.db.prepare('SELECT * FROM members WHERE id = ?').get(id)); }
 
   addMember(roomId, { name, adapter, model = '' }) {
-    const { lastInsertRowid } = this.db.prepare('INSERT INTO members (room_id, name, adapter, model) VALUES (?, ?, ?, ?)')
-      .run(roomId, name, adapter, model);
+    const { lastInsertRowid } = this.db.prepare(`INSERT INTO members (room_id, name, adapter, model, position)
+      VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) FROM members WHERE room_id = ?))`)
+      .run(roomId, name, adapter, model, roomId);
     return this.member(lastInsertRowid);
   }
 
@@ -144,6 +146,11 @@ export class Store {
     this.db.prepare('UPDATE members SET name = ?, model = ?, enabled = ? WHERE id = ?')
       .run(m.name, m.model, m.enabled ? 1 : 0, id);
     return this.member(id);
+  }
+
+  orderMembers(ids) {
+    const set = this.db.prepare('UPDATE members SET position = ? WHERE id = ?');
+    ids.forEach((id, i) => set.run(i, id));
   }
 
   deleteMember(id) { this.db.prepare('DELETE FROM members WHERE id = ?').run(id); }

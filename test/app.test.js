@@ -446,6 +446,18 @@ test('a team: work is always checked, and stops at the limit', async () => {
   assert.equal(short.calls.length, 1);
 });
 
+test('members keep the order the user gives them, and the top one answers first', async () => {
+  const t = setup({ names: ['甲', '乙', '丙'], behave: () => '好' });
+  const [a, b, c] = t.members.map((m) => m.id);
+  t.store.orderMembers([c, a, b]);
+  assert.deepEqual(t.store.members(t.room.id).map((m) => m.name), ['丙', '甲', '乙']);
+  t.store.addMember(t.room.id, { name: '丁', adapter: 'fake' });
+  assert.deepEqual(t.store.members(t.room.id).map((m) => m.name), ['丙', '甲', '乙', '丁']);
+  t.engine.userMessage(t.room.id, '你好');
+  await t.engine.idle(t.room.id);
+  assert.equal(t.said()[0], '丙');
+});
+
 test('claude: working is confined by its own permission rules', async () => {
   const a = fakeClaude('work', `out({ type: 'result', is_error: false, result: JSON.stringify([process.cwd(), process.argv.slice(3)]) });`);
   const dir = mkdtempSync(path.join(tmpdir(), 'boardroom-'));

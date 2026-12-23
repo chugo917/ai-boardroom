@@ -190,6 +190,14 @@ export function createApp({ store, adapters, copies = null, workBase = null }) {
       membersChanged(room.id);
       return member;
     }],
+    ['POST', /^\/api\/rooms\/(\d+)\/members\/order$/, ([id], body) => {
+      const room = needRoom(id);
+      const ids = Array.isArray(body.ids) ? body.ids : [];
+      const now = store.members(room.id).map((m) => m.id);
+      if (ids.length !== now.length || !now.every((x) => ids.includes(x))) bad('成员有变动，请再拖一次');
+      store.orderMembers(ids);
+      membersChanged(room.id);
+    }],
     ['PATCH', /^\/api\/members\/(\d+)$/, ([id], body) => {
       const m = needMember(id);
       const patch = {};

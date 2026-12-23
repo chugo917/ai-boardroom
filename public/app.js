@@ -59,13 +59,15 @@ function icon(name) {
 }
 
 const hash = (text) => [...text].reduce((h, c) => (h * 31 + c.codePointAt(0)) >>> 0, 7);
+const byAge = (members) => [...members].sort((a, b) => a.id - b.id);
 const colorOf = (name) => {
-  const i = S.members.findIndex((m) => m.name === name); // colours repeat only after all are in use
+  // By age, so that a new order keeps everyone's colour; colours repeat only after all are in use.
+  const i = byAge(S.members).findIndex((m) => m.name === name);
   return COLORS[(i >= 0 ? i : hash(name)) % COLORS.length];
 };
 const avatar = (name, { size = 38, state } = {}) => face({ color: colorOf(name), part: partOf(S.members.find((m) => m.name === name)), size, state });
 /** Up to three small faces that stand for a room. */
-const group = (members) => el('span', { className: 'group' }, ...members.slice(0, 3).map((m, i) =>
+const group = (members) => el('span', { className: 'group' }, ...byAge(members).slice(0, 3).map((m, i) =>
   face({ color: COLORS[i % COLORS.length], part: partOf(m), size: members.length > 1 ? 24 : 38 })));
 
 const clock = (ms) => new Date(ms).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
@@ -335,13 +337,67 @@ function memberState(m) {
 }
 
 function renderMembers() {
+  if (S.dragging) return; // drawn again when the drag ends
   $('member-list').replaceChildren(...S.members.map((m) => {
     const st = memberState(m);
-    return el('li', { className: m.enabled ? '' : 'off' },
-      el('button', { className: 'open', title: '编辑成员', onclick: () => editMember(m) }, avatar(m.name, { size: 44, state: st.state }),
+    const li = el('li', { className: m.enabled ? '' : 'off', onpointerdown: (e) => dragMember(e, li) },
+      el('button', { className: 'open', title: '点一下编辑，按住上下拖动可以换顺序（键盘：Alt+↑/↓）', onclick: () => editMember(m), onkeydown: (e) => nudgeMember(e, m) }, avatar(m.name, { size: 44, state: st.state }),
         el('span', {}, el('b', { textContent: m.name }), el('small', { className: st.state, textContent: [st.label, st.state === 'online' && modelOf(m)].filter(Boolean).join(' · ') }))),
       m.enabled && el('button', { className: 'say', textContent: '发言', title: `让${m.name}现在发言`, disabled: st.state !== 'online', onclick: attempt(() => api('POST', `/members/${m.id}/speak`)) }));
+    li.dataset.id = m.id;
+    return li;
   }));
+}
+
+const orderMembers = attempt(async (ids) => {
+  const old = S.members;
+  S.members = ids.map(memberById);
+  renderMembers();
+  try { await roomApi('members/order', { ids }); } catch (e) { S.members = old; renderMembers(); throw e; }
+});
+
+function dragMember(e, li) {
+  if (e.button !== 0 || e.pointerType === 'touch' || e.target.closest('.say')) return;
+  const list = $('member-list');
+  const from = e.clientY;
+  const move = (ev) => {
+    if (!S.dragging) {
+      if (Math.abs(ev.clientY - from) < 6) return;
+      S.dragging = true;
+      li.classList.add('dragging');
+    }
+    const others = [...list.children].filter((x) => x !== li);
+    const next = others.find((x) => { const r = x.getBoundingClientRect(); return ev.clientY < r.top + r.height / 2; }) ?? null;
+    if (li.nextElementSibling !== next) list.insertBefore(li, next);
+  };
+  const end = (ev) => {
+    if (ev.type === 'keydown' && ev.key !== 'Escape') return;
+    for (const t of ['pointermove', 'pointerup', 'pointercancel', 'blur', 'keydown']) removeEventListener(t, t === 'pointermove' ? move : end);
+    if (!S.dragging) return;
+    S.dragging = false;
+    // Letting go is not a click on the member.
+    const stop = (c) => { c.stopPropagation(); c.preventDefault(); };
+    addEventListener('click', stop, true);
+    setTimeout(() => removeEventListener('click', stop, true));
+    const ids = [...list.children].map((x) => Number(x.dataset.id));
+    const same = ids.length === S.members.length && ids.every(memberById);
+    if (ev.type === 'pointerup' && same && ids.some((id, i) => id !== S.members[i].id)) orderMembers(ids);
+    else renderMembers();
+  };
+  addEventListener('pointermove', move);
+  for (const t of ['pointerup', 'pointercancel', 'blur', 'keydown']) addEventListener(t, end);
+}
+
+async function nudgeMember(e, m) {
+  const step = { ArrowUp: -1, ArrowDown: 1 }[e.key];
+  if (!e.altKey || !step) return;
+  e.preventDefault();
+  const ids = S.members.map((x) => x.id);
+  const i = ids.indexOf(m.id);
+  if (!ids[i + step]) return;
+  [ids[i], ids[i + step]] = [ids[i + step], ids[i]];
+  await orderMembers(ids);
+  $('member-list').querySelector(`[data-id="${m.id}"] .open`)?.focus();
 }
 
 function renderUsage() {
