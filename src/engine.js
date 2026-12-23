@@ -341,7 +341,7 @@ export class Engine {
         room, member, step, recent,
         steps: run.steps, index: run.index,
         members: this.store.members(roomId),
-        plan: planning ? { limit: run.limit, team: names, companies } : null,
+        plan: planning ? { limit: run.limit, team: names, companies, workers: workTeam.length ? workTeam : null } : null,
         talk: run.free ? { limit: run.limit, turn: run.index + 1, team: names, companies } : null,
         work, folder, workTeam,
         web, webTeam: room.web ? team.filter((m) => this.adapters.get(m.adapter).web).map((m) => m.name) : [],
@@ -419,7 +419,8 @@ export class Engine {
   /** Adds the steps the first speaker planned. */
   #plan(roomId, run, raw, team, member) {
     if (run.planned) return;
-    const steps = parsePlan(raw, { team, first: member, limit: run.limit });
+    const workers = this.copies && this.store.room(roomId)?.work ? team.filter((m) => this.adapters.get(m.adapter).work) : [];
+    const steps = parsePlan(raw, { team, first: member, limit: run.limit, workers: workers.length ? workers : null });
     if (!steps) return; // no usable plan: the reply stands on its own
     run.planned = true;
     run.steps[0].do = steps[0].do;

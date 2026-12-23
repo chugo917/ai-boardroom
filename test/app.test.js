@@ -89,6 +89,10 @@ test('plans are held to the limit and to an independent check', () => {
   assert.deepEqual(ids([['甲', 'a'], ['路人', 'b']], 3), [[1, false]]);
   assert.deepEqual(ids([['甲', 'a'], ['乙', 'b']], 2), [[1, false], [2, true]]);
   assert.equal(ids([], 3), undefined);
+  // Only 甲 and 乙 may write files: 丙's check is followed by someone who can put things right.
+  const work = (steps, limit) => parsePlan(plan(...steps), { team, first: team[0], limit, workers: team.slice(0, 2) }).map((s) => [s.memberId, s.check]);
+  assert.deepEqual(work([['甲', 'a'], ['丙', 'b', true]], 3), [[1, false], [3, false], [2, true]]);
+  assert.deepEqual(work([['甲', 'a'], ['丙', 'b', true]], 2), [[1, false], [2, true]]);
 });
 
 test('everyone: each available member speaks once', async () => {

@@ -85,7 +85,9 @@ export function createGemini({ keyFile, retryMs = RETRY_MS, firstWordMs = FIRST_
       const isBusy = (m) => (busy.get(m.id) ?? 0) > Date.now();
       order.sort((a, b) => isBusy(a) - isBusy(b));
       let started = false;
+      let slow = null; // no use asking the same one again
       for (const [i, m] of order.entries()) {
+        if (m === slow) continue;
         try {
           const reply = await this.once({ ...request, model: m.id, onDelta: (t) => { started = true; onDelta?.(t); } });
           return { ...reply, model: m.label };
@@ -93,7 +95,8 @@ export function createGemini({ keyFile, retryMs = RETRY_MS, firstWordMs = FIRST_
           if (!e.busy || started || i === order.length - 1) throw e;
           busy.set(m.id, Date.now() + 60_000);
           onRetry?.();
-          if (i === 0) await new Promise((r) => setTimeout(r, retryMs));
+          if (e.slow) slow = m;
+          else if (i === 0) await new Promise((r) => setTimeout(r, retryMs));
           if (request.signal?.aborted) throw new AdapterError('aborted', '已中断');
         }
       }
@@ -150,7 +153,7 @@ export function createGemini({ keyFile, retryMs = RETRY_MS, firstWordMs = FIRST_
         };
       } catch (e) {
         if (signal?.aborted) throw new AdapterError('aborted', '已中断');
-        if (slow) throw toError(503, {});
+        if (slow) throw Object.assign(toError(503, {}), { slow: true });
         if (silent) throw new AdapterError('failed', 'Gemini 长时间没有响应');
         if (e instanceof AdapterError) throw e;
         throw new AdapterError('failed', '连不上 Gemini，请检查网络');
