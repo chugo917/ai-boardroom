@@ -79,8 +79,8 @@ const adapterOf = (m) => S.adapters.find((a) => a.id === m?.adapter);
 const modelOf = (m) => adapterOf(m)?.models.find((x) => x.id === m.model)?.label.replace(/（.*/, '') ?? '';
 const memberById = (id) => S.members.find((m) => m.id === id);
 const names = () => [...S.members.map((m) => m.name), '所有人'];
-const VERB = { thinking: '正在思考', replying: '正在回复', summarizing: '正在整理前文', retrying: '连接不顺，正在重试' };
-const phase = () => (S.live?.text ? 'replying' : S.live?.phase);
+const VERB = { thinking: '正在思考', searching: '正在上网查', replying: '正在回复', summarizing: '正在整理前文', retrying: '连接不顺，正在重试' };
+const phase = () => S.live?.phase;
 
 // ---- Rooms ----
 
@@ -202,7 +202,7 @@ function renderEmpty() {
   if (!empty) return;
   const active = S.members.filter((m) => m.enabled);
   $('empty').replaceChildren(
-    el('h3', { textContent: active.length > 1 ? '交代一件事，AI 自己分工' : active.length ? `和 ${active[0].name} 聊聊` : '先在右侧添加一位 AI 成员' }),
+    el('h3', { textContent: active.length > 1 ? (S.room.mode === 'free' ? '说一句，让他们自己聊起来' : '交代一件事，AI 自己分工') : active.length ? `和 ${active[0].name} 聊聊` : '先在右侧添加一位 AI 成员' }),
     el('div', { className: 'cast' }, ...active.map((m) => el('div', {}, avatar(m.name, { size: 64 }),
       el('b', { textContent: m.name }), el('p', { textContent: memberState(m).state === 'limited' ? '额度受限' : adapterOf(m)?.company ?? '' })))),
     el('div', { className: 'ideas' }, ...TEMPLATES.map(([name, what, text]) => el('button', { onclick: () => useTemplate(text) }, el('b', { textContent: name }), el('span', { textContent: what })))));
@@ -263,14 +263,15 @@ function renderTrack() {
   const { run, live, members } = S;
   const act = (label, action, className = '') => el('button', { type: 'button', textContent: label, className, onclick: attempt(() => roomApi(action)) });
   const parts = [];
-  const running = run && (run.steps.length > 1 || run.planning || run.paused || live);
+  const running = run && (run.free || run.steps.length > 1 || run.planning || run.paused || live);
   if (running) {
     const now = run.steps[run.index];
-    if (run.steps.length > 1) parts.push(el('div', { className: 'seats' }, ...run.steps.map((s, i) =>
+    if (run.steps.length > 1 && !run.free) parts.push(el('div', { className: 'seats' }, ...run.steps.map((s, i) =>
       step(memberById(s.memberId), i < run.index ? 'done' : i === run.index && live ? 'now' : 'next', s.do))));
     parts.push(el('div', { className: 'progress grow' },
       el('b', { textContent: run.paused ? '已暂停' : live && run.planning ? `${live.name}正在分工` : live ? `${live.name}${VERB[phase()]}` : '准备下一位' }),
-      run.steps.length > 1 ? el('span', { className: 'muted', textContent: `第 ${run.index + 1} 步，共 ${run.steps.length} 步${now?.do ? `：${checkLabel(now)}` : ''}` })
+      run.free ? el('span', { className: 'muted', textContent: `自由聊天，第 ${Math.min(run.index + 1, run.limit)} 次，最多 ${run.limit} 次。你可以随时插话` })
+        : run.steps.length > 1 ? el('span', { className: 'muted', textContent: `第 ${run.index + 1} 步，共 ${run.steps.length} 步${now?.do ? `：${checkLabel(now)}` : ''}` })
         : run.planning && el('span', { className: 'muted', textContent: '简单的事一个人直接回答，复杂的事再分工' })));
     if (run.paused) parts.push(act('继续', 'resume', 'primary'), act('结束', 'stop'));
     else parts.push(act('暂停', 'pause'));
@@ -279,6 +280,7 @@ function renderTrack() {
     const active = members.filter((m) => m.enabled && adapterOf(m)?.status.state === 'online');
     const other = active.find((m) => m.id !== last?.memberId);
     if (last && active.length > 1) {
+      if (S.room.mode === 'free') parts.push(act('继续聊', 'talk', 'primary'));
       if (last.authorType === 'ai') parts.push(act(last.kind === 'conclusion' ? '换个人再检查' : `让${other.name}检查`, 'check'));
       parts.push(act('大家都说', 'everyone'));
       if (last.kind !== 'conclusion') parts.push(act('分工合作', 'task'));
@@ -332,13 +334,19 @@ const login = attempt(async (event) => {
   try { await api('POST', '/adapters/claude-code/login'); } finally { await loadAdapters(); }
 });
 
+/** The setting that caps the turns in the current mode. */
+const turnCap = () => (S.room.mode === 'free' ? { key: 'talkTurns', value: S.room.talkTurns, min: 2, max: 30 } : { key: 'maxTurns', value: S.room.maxTurns, min: 1, max: 20 });
+
 function renderSettings() {
-  const auto = S.room.mode === 'auto';
+  const { mode } = S.room;
+  const cap = turnCap();
   document.querySelector(`#mode input[value=${S.room.mode}]`).checked = true;
-  $('turns').textContent = S.room.maxTurns;
-  $('turns-less').disabled = S.room.maxTurns <= 1;
-  $('turns-more').disabled = S.room.maxTurns >= 20;
-  $('mode-help').textContent = auto ? '复杂的事由 AI 自己分工，最后换一位没参与的来检查。简单的问题只由一位回答。' : '每次只由一位 AI 回答，最省额度。用 @ 可以指定谁来答。';
+  $('turns').textContent = cap.value;
+  $('turns-less').disabled = cap.value <= cap.min;
+  $('turns-more').disabled = cap.value >= cap.max;
+  $('web').checked = S.room.web;
+  $('web-help').textContent = `目前只有 ${[...new Set(S.adapters.filter((a) => a.web).map((a) => a.id === 'claude-code' ? 'Claude' : a.label))].join('、') || 'Claude'} 能查`;
+  $('mode-help').textContent = mode === 'free' ? '你说一句，AI 自己聊起来：互相接话、反驳、提新话题，聊完会自己停。你可以随时插话。' : mode === 'auto' ? '复杂的事由 AI 自己分工，最后换一位没参与的来检查。简单的问题只由一位回答。' : '每次只由一位 AI 回答，最省额度。用 @ 可以指定谁来答。';
   renderHint();
   $('summary-text').replaceChildren(S.room.summary ? markdown(S.room.summary) : '讨论变长后，较早的内容会压缩成摘要，之后只发送摘要和最近的消息，节省额度。');
 }
@@ -348,6 +356,7 @@ function renderHint() {
   const active = S.members.filter((m) => m.enabled).length;
   $('hint').className = on ? 'listening' : '';
   $('hint').textContent = on ? '正在听，再点一次麦克风结束。识别的文字可以修改，不会自动发送。'
+    : S.room.mode === 'free' && active > 1 ? `AI 会自己聊，最多 ${S.room.talkTurns} 次发言，聊完就停。用 @ 指定谁先说`
     : S.room.mode === 'auto' && active > 1 && S.room.maxTurns > 1 ? `预计 1 到 ${S.room.maxTurns} 次 AI 发言，简单问题 1 次。用 @ 指定成员时只由它回答` : '预计 1 次 AI 发言';
 }
 
@@ -389,7 +398,7 @@ async function loadRooms() {
 
 async function loadAdapters(force = false) {
   S.adapters = await api('GET', `/adapters${force ? '?force' : ''}`);
-  renderMembers(); renderTrack(); renderUsage(); renderEmpty();
+  renderMembers(); renderTrack(); renderUsage(); renderEmpty(); renderSettings();
 }
 
 const handlers = {
@@ -716,10 +725,11 @@ function connectGemini() {
 }
 $('connect-gemini').onclick = connectGemini;
 
-const saveRoom = attempt(async (patch) => { Object.assign(S.room, await api('PATCH', `/rooms/${S.room.id}`, patch)); renderSettings(); });
-$('mode').onchange = (e) => saveRoom({ mode: e.target.value });
-$('turns-less').onclick = () => saveRoom({ maxTurns: S.room.maxTurns - 1 });
-$('turns-more').onclick = () => saveRoom({ maxTurns: S.room.maxTurns + 1 });
+const saveRoom = attempt(async (patch) => { Object.assign(S.room, await api('PATCH', `/rooms/${S.room.id}`, patch)); renderSettings(); renderTrack(); });
+$('mode').onchange = async (e) => { await saveRoom({ mode: e.target.value }); renderEmpty(); };
+$('turns-less').onclick = () => saveRoom({ [turnCap().key]: turnCap().value - 1 });
+$('turns-more').onclick = () => saveRoom({ [turnCap().key]: turnCap().value + 1 });
+$('web').onchange = (e) => saveRoom({ web: e.target.checked });
 setInterval(attempt(() => loadAdapters()), 5 * 60_000); // notices when a quota is back
 $('toggle-side').onclick = () => $('app').classList.toggle('no-side');
 $('toggle-rooms').onclick = () => $('rooms').classList.toggle('open');

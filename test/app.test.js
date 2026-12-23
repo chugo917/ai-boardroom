@@ -14,6 +14,7 @@ import { KEEP_RECENT, plainSummary } from '../src/context.js';
 import { Engine, findMentions } from '../src/engine.js';
 import { readUpload } from '../src/files.js';
 import { parsePlan } from '../src/plan.js';
+import { readTalk } from '../src/talk.js';
 import { createApp } from '../src/server.js';
 import { Store } from '../src/store.js';
 
@@ -101,6 +102,41 @@ test('everyone: each available member speaks once', async () => {
   await t.engine.idle(t.room.id);
   assert.deepEqual(t.said(), ['甲', '丙', '甲', '丙']);
   assert.ok(t.store.messages(t.room.id).every((m) => m.authorType !== 'system'));
+});
+
+test('free talk: speakers choose who goes on and when to stop', async () => {
+  const seen = [];
+  const lines = ['我觉得不行\n<next>丙</next>', '为什么？<next>谁都行</next>', '<next>谁都行</next>', '因为太贵。<next>结束</next>'];
+  const t = setup({ names: ['甲', '乙', '丙'], mode: 'free', behave: (_, n) => lines[n - 1] });
+  t.engine.emit = (e) => { if (e.type === 'delta') seen.push(e.text); if (e.live) seen.push(e.live.text); };
+  t.engine.userMessage(t.room.id, '聊聊');
+  await t.engine.idle(t.room.id);
+  assert.deepEqual(t.tasks().map((m) => [m.authorName, m.text]), [['甲', '我觉得不行'], ['丙', '为什么？'], ['甲', '因为太贵。']]); // 乙 had nothing to add
+  assert.doesNotMatch(seen.join(''), /</);
+  assert.deepEqual(['说<', '说<nex', '说<next>甲', 'a<b'].map((x) => readTalk(x).text), ['说', '说', '说', 'a<b']);
+  assert.match(t.calls[1].prompt, /第 2 次发言，最多 10 次/);
+  assert.equal(t.engine.snapshot(t.room.id).run, null);
+});
+
+test('free talk: cap, silence, questions to the user and interruptions', async () => {
+  const run = async (behave, text = '聊聊') => {
+    const t = setup({ names: ['甲', '乙', '丙'], mode: 'free', behave });
+    t.store.updateRoom(t.room.id, { talkTurns: 4 });
+    t.engine.userMessage(t.room.id, text);
+    await t.engine.idle(t.room.id);
+    return t;
+  };
+  const capped = await run(() => '没有标签的话');
+  assert.deepEqual(capped.said(), ['甲', '乙', '丙', '甲']);
+  assert.match(capped.store.messages(capped.room.id).at(-1).text, /4 次的上限/);
+  assert.equal((await run((_, n) => (n === 1 ? '开头' : '<next>谁都行</next>'))).calls.length, 3); // two were silent
+  assert.deepEqual((await run(() => '你的预算多少？<next>用户</next>', '@丙 你先')).said(), ['丙']);
+  const t0 = setup({ names: ['甲', '乙'], mode: 'free', behave: (_, n) => { if (n === 2) t0.engine.userMessage(t0.room.id, '插一句'); return n > 2 ? '好<next>结束</next>' : '话'; } });
+  t0.engine.userMessage(t0.room.id, '开始');
+  await tick();
+  await t0.engine.idle(t0.room.id);
+  assert.equal(t0.calls.length, 3);
+  assert.match(t0.calls[2].prompt, /插一句/);
 });
 
 test('a check goes to someone other than the last author', async () => {
@@ -291,6 +327,25 @@ test('claude: streams text and reports usage', async () => {
   assert.equal((await a.status()).usage.fiveHour, 0.5);
 });
 
+test('claude: looks things up only when allowed, and shows where', async () => {
+  const a = fakeClaude('web', `
+    const arg = (n) => process.argv[process.argv.indexOf(n) + 1];
+    out({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'text' } } });
+    out({ type: 'stream_event', event: { delta: { type: 'text_delta', text: '我查一下' } } });
+    if (arg('--tools')) {
+      out({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'tool_use', name: 'WebSearch' } } });
+      out({ type: 'user', message: { content: [{ type: 'tool_result', content: 'Links: [{"title":"网站","url":"https://a.example/x"}]' }] } });
+      out({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'text' } } });
+      out({ type: 'stream_event', event: { delta: { type: 'text_delta', text: arg('--tools') } } });
+    }
+    out({ type: 'result', is_error: false, result: 'x' });`);
+  let searches = 0;
+  const r = await ask(a, { web: true, onSearch: () => { searches++; } });
+  assert.deepEqual([r.text, r.sources, searches], ['我查一下\n\nWebSearch,WebFetch', '[网站](https://a.example/x)', 1]);
+  assert.equal((await ask(a)).sources, undefined);
+  assert.match((await ask(a, { web: true, prompt: '问\n附件「a」的内容' })).text, /WebSearch$/);
+});
+
 test('claude: a used-up quota shows as limited and blocks further calls', async () => {
   const a = fakeClaude('limit', `
     out({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: Math.floor(Date.now() / 1000) + 600 } });
@@ -470,6 +525,7 @@ test('http: full flow, validation and foreign origins', async (t) => {
   assert.equal((await call('DELETE', `/files/${file.id}`, {})).status, 404); // already sent
 
   assert.equal((await call('PATCH', `/rooms/${room.id}`, { maxTurns: 0 })).status, 400);
+  assert.deepEqual(await (await call('PATCH', `/rooms/${room.id}`, { mode: 'free', talkTurns: 6, web: false })).json().then((r) => [r.mode, r.talkTurns, r.web]), ['free', 6, false]);
   assert.equal((await call('POST', `/rooms/${room.id}/messages`, { text: ' ' })).status, 400);
   assert.equal((await call('GET', '/rooms/999')).status, 404);
   assert.equal((await call('POST', '/rooms', { name: 'x' }, { origin: 'http://evil.example' })).status, 403);

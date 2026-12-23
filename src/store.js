@@ -52,6 +52,8 @@ CREATE INDEX IF NOT EXISTS messages_by_room ON messages (room_id, id);
 // Columns added after the first version, for databases made before them.
 const ADDED = [
   ['rooms', 'auto_name', 'INTEGER NOT NULL DEFAULT 0'], // named after the first message
+  ['rooms', 'talk_turns', 'INTEGER NOT NULL DEFAULT 10'], // the cap in free talk
+  ['rooms', 'web', 'INTEGER NOT NULL DEFAULT 1'], // members may look things up online
   ['rooms', 'run', 'TEXT'], // JSON, the work in progress, so a restart doesn't lose it
   ['messages', 'model', "TEXT NOT NULL DEFAULT ''"], // label of the model that wrote it
   ['messages', 'plan', 'TEXT'], // JSON, on the message that split the work
@@ -59,7 +61,7 @@ const ADDED = [
 ];
 
 const toRoom = (r) => r && {
-  id: r.id, name: r.name, mode: r.mode, maxTurns: r.max_turns, autoName: !!r.auto_name,
+  id: r.id, name: r.name, mode: r.mode, maxTurns: r.max_turns, talkTurns: r.talk_turns, web: !!r.web, autoName: !!r.auto_name,
   summary: r.summary, summaryUpto: r.summary_upto, updatedAt: r.updated_at,
 };
 const toMember = (m) => m && {
@@ -105,7 +107,7 @@ export class Store {
 
   updateRoom(id, patch) {
     const r = { ...this.room(id), ...patch };
-    this.db.prepare('UPDATE rooms SET name = ?, mode = ?, max_turns = ?, auto_name = ? WHERE id = ?').run(r.name, r.mode, r.maxTurns, r.autoName ? 1 : 0, id);
+    this.db.prepare('UPDATE rooms SET name = ?, mode = ?, max_turns = ?, talk_turns = ?, web = ?, auto_name = ? WHERE id = ?').run(r.name, r.mode, r.maxTurns, r.talkTurns, r.web ? 1 : 0, r.autoName ? 1 : 0, id);
     return this.room(id);
   }
 

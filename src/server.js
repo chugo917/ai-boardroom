@@ -8,6 +8,7 @@ import { createAdapters } from './adapters/index.js';
 import { Engine } from './engine.js';
 import { FileError, MAX_FILE_BYTES, readUpload } from './files.js';
 import { Store } from './store.js';
+import { RESERVED } from './talk.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ASSETS = {
@@ -53,7 +54,7 @@ export function createApp({ store, adapters }) {
   function memberName(value, roomId, exceptId) {
     const name = text(value, '名字', 20);
     if (/[\s@]/.test(name)) bad('名字不能包含空格或 @');
-    if (['用户', '系统', '所有人', 'all'].includes(name)) bad('这个名字已被系统使用');
+    if (['用户', '系统', '所有人', 'all', ...RESERVED].includes(name)) bad('这个名字已被系统使用');
     if (store.members(roomId).some((m) => m.name === name && m.id !== exceptId)) bad('这个聊天室里已有同名成员');
     return name;
   }
@@ -65,7 +66,7 @@ export function createApp({ store, adapters }) {
 
   async function adapterList(force) {
     return Promise.all([...adapters.values()].map(async (a) => ({
-      id: a.id, label: a.label, company: a.company, models: a.models, canLogin: !!a.login, status: await a.status(force),
+      id: a.id, label: a.label, company: a.company, models: a.models, web: !!a.web, canLogin: !!a.login, status: await a.status(force),
     })));
   }
   const connected = async (id) => adapters.has(id) && !(await adapters.get(id).status()).needsKey;
@@ -106,10 +107,14 @@ export function createApp({ store, adapters }) {
       const room = needRoom(id);
       const patch = {};
       if (body.name !== undefined) Object.assign(patch, { name: text(body.name, '聊天室名称', 40), autoName: false });
-      if (body.mode !== undefined) patch.mode = ['manual', 'auto'].includes(body.mode) ? body.mode : bad('讨论模式不对');
+      if (body.mode !== undefined) patch.mode = ['manual', 'auto', 'free'].includes(body.mode) ? body.mode : bad('讨论模式不对');
       if (body.maxTurns !== undefined) {
         patch.maxTurns = Number.isInteger(body.maxTurns) && body.maxTurns >= 1 && body.maxTurns <= 20 ? body.maxTurns : bad('发言次数要在 1 到 20 之间');
       }
+      if (body.talkTurns !== undefined) {
+        patch.talkTurns = Number.isInteger(body.talkTurns) && body.talkTurns >= 2 && body.talkTurns <= 30 ? body.talkTurns : bad('自由聊天的次数要在 2 到 30 之间');
+      }
+      if (body.web !== undefined) patch.web = !!body.web;
       const updated = store.updateRoom(room.id, patch);
       roomsChanged();
       return updated;
@@ -134,7 +139,7 @@ export function createApp({ store, adapters }) {
       if (!store.unsentFile(Number(id))) throw new HttpError(404, '文件不存在或已经发送');
       store.deleteFile(Number(id));
     }],
-    ['POST', /^\/api\/rooms\/(\d+)\/(task|everyone|check|pause|resume|stop)$/, ([id, action]) => { engine[action](needRoom(id).id); }],
+    ['POST', /^\/api\/rooms\/(\d+)\/(task|talk|everyone|check|pause|resume|stop)$/, ([id, action]) => { engine[action](needRoom(id).id); }],
 
     ['POST', /^\/api\/rooms\/(\d+)\/members$/, ([id], body) => {
       const room = needRoom(id);

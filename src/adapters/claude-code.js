@@ -7,6 +7,8 @@ import { lines } from './lines.js';
 
 const STATUS_TTL_MS = 5 * 60_000;
 const SILENCE_LIMIT_MS = 3 * 60_000;
+// Addresses on this computer. Claude Code itself refuses names without a dot.
+const LOCAL = ['127.0.0.1', '0.0.0.0', '[::1]'].map((d) => `WebFetch(domain:${d})`);
 const MAX_RETRIES = 5; // about 17 seconds
 
 /** Finds the official Claude Code executable. */
@@ -29,6 +31,12 @@ export function findClaude(env = process.env) {
 export function subscriptionEnv(env = process.env) {
   return Object.fromEntries(Object.entries(env).filter(([k]) =>
     !/^(ANTHROPIC|CLAUDE)/i.test(k) || k.toUpperCase() === 'CLAUDE_CONFIG_DIR'));
+}
+
+/** [title, address] of the pages in a search result. */
+function foundPages(content) {
+  const list = content?.type === 'tool_result' && JSON.stringify(content.content ?? '').replace(/\\"/g, '"');
+  return list ? [...list.matchAll(/\{"title":"([^"\[\]\\]+)","url":"(https?:\/\/[^"\s()]+)"/g)].map((m) => [m[1], m[2]]) : [];
 }
 
 export function createClaudeCode({ cwd, exe, exeArgs = [] }) {
@@ -71,6 +79,7 @@ export function createClaudeCode({ cwd, exe, exeArgs = [] }) {
     id: 'claude-code',
     label: 'Claude（订阅）',
     company: 'Anthropic',
+    web: true, // search is part of the subscription
     models: [{ id: 'sonnet', label: 'Claude Sonnet' }, { id: 'haiku', label: 'Claude Haiku（省额度）' }, { id: 'opus', label: 'Claude Opus（耗额度）' }],
     summaryModel: 'haiku',
 
@@ -94,7 +103,7 @@ export function createClaudeCode({ cwd, exe, exeArgs = [] }) {
       cached = null;
     },
 
-    async generate({ system, prompt, files = [], model, signal, onDelta, onRetry }) {
+    async generate({ system, prompt, files = [], model, signal, web = false, onDelta, onRetry, onSearch }) {
       const st = await this.status();
       if (st.state !== 'online') throw new AdapterError(st.state, st.detail);
       if (signal?.aborted) throw new AdapterError('aborted', '已中断');
@@ -102,10 +111,15 @@ export function createClaudeCode({ cwd, exe, exeArgs = [] }) {
       return new Promise((resolve, reject) => {
         // --bare must not be used here: it ignores the subscription login.
         const input = files.length ? ['--input-format', 'stream-json'] : [];
+        // Reading and searching the web is all a member can do. While a file is
+        // attached it can only search, so a web page can't make it pass the file on.
+        const tools = !web ? '' : files.length || /\n附件「/.test(prompt) ? 'WebSearch' : 'WebSearch,WebFetch';
         const p = start(['-p', ...input, '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
-          '--safe-mode', '--strict-mcp-config', '--tools', '', '--no-session-persistence',
+          '--safe-mode', '--strict-mcp-config', '--tools', tools, ...(tools ? ['--allowedTools', tools, '--disallowedTools', LOCAL.join(',')] : []), '--no-session-persistence',
           '--model', model || 'sonnet', '--system-prompt', system]);
         let text = '';
+        const pages = new Map(); // address -> title, of what was looked up
+        let searched = false;
         let result = null;
         let failure = null;
         let stderr = '';
@@ -130,6 +144,11 @@ export function createClaudeCode({ cwd, exe, exeArgs = [] }) {
             onRetry?.();
             // The CLI would go on for minutes; the user should hear about it sooner.
             if (e.attempt > MAX_RETRIES) stop(new AdapterError('failed', e.error_status ? 'Claude 的服务器现在有问题，请稍后再试' : '连不上 Claude，请检查网络'));
+          } else if (e.type === 'stream_event' && e.event?.type === 'content_block_start') {
+            if (e.event.content_block?.type === 'tool_use') { searched = true; onSearch?.(); }
+            else if (e.event.content_block?.type === 'text' && text) { text += '\n\n'; onDelta?.('\n\n'); }
+          } else if (e.type === 'user') {
+            for (const c of [].concat(e.message?.content ?? [])) for (const [title, url] of foundPages(c)) if (pages.size < 3) pages.set(url, title);
           } else if (e.type === 'stream_event' && e.event?.delta?.type === 'text_delta') {
             text += e.event.delta.text;
             onDelta?.(e.event.delta.text);
@@ -156,8 +175,11 @@ export function createClaudeCode({ cwd, exe, exeArgs = [] }) {
             return reject(new AdapterError('failed', why));
           }
           const u = result.usage ?? {};
+          const answer = (searched ? text : result.result || text).trim();
+          // The user should be able to check what was found, even if the AI left it out.
+          const links = answer && !/https?:\/\//.test(answer) && [...pages].map(([url, title]) => `[${title}](${url})`);
           resolve({
-            text: (result.result || text).trim(),
+            text: answer, ...(links?.length && { sources: links.join('、') }),
             tokensIn: (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0),
             tokensOut: u.output_tokens ?? 0,
           });

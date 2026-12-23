@@ -51,7 +51,7 @@ input:not([type=radio], [type=checkbox]), dialog textarea, select { width: 100%;
 .face .lines, .face .lids { fill: none; stroke: #fff; stroke-width: 2.4; stroke-linecap: round; }
 .face .lids, .face .talk { display: none; }
 .face .talk { fill: #14171f; stroke: none; transform-origin: 20px 28.5px; }
-.face:is(.thinking, .summarizing, .retrying) .pupils { animation: ponder 2.6s ease-in-out infinite; }
+.face:is(.thinking, .searching, .summarizing, .retrying) .pupils { animation: ponder 2.6s ease-in-out infinite; }
 @keyframes ponder { 0%, 45% { transform: translate(1.6px, -1.8px); } 55%, 100% { transform: translate(-1.9px, -1.8px); } }
 .face.replying .mouth { display: none; }
 .face.replying .talk { display: block; animation: talk .42s ease-in-out infinite alternate; }
@@ -240,7 +240,7 @@ li.user .files { justify-content: flex-end; }
 #member-list b { display: block; font-weight: 600; line-height: 1.4; }
 #member-list small { display: block; font-size: 13px; line-height: 1.4; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
 #member-list small.limited { color: var(--warn); white-space: normal; }
-#member-list small:is(.thinking, .replying, .summarizing, .retrying) { color: var(--accent); white-space: normal; }
+#member-list small:is(.thinking, .searching, .replying, .summarizing, .retrying) { color: var(--accent); white-space: normal; }
 #member-list .off { opacity: .55; }
 #member-list .say { font-size: 13px; padding: 5px 12px; border-radius: 20px; }
 fieldset { border: 0; padding: 3px; margin: 10px 0 8px; display: flex; background: light-dark(#dde0e8, #1a1e26); border-radius: 13px; }
@@ -251,6 +251,8 @@ fieldset span { display: block; border-radius: 10px; padding: 5px; color: var(--
 fieldset :checked + span { background: light-dark(#fff, #353c4b); color: var(--text); font-weight: 600; box-shadow: 0 1px 3px rgb(0 0 0 / .14); }
 fieldset :focus-visible + span { outline: 2px solid var(--accent); outline-offset: 1px; }
 .row { display: flex; align-items: center; justify-content: space-between; margin: 16px 0 26px; }
+.row.web { margin-bottom: 0; cursor: pointer; }
+.row small { display: block; font-size: 13px; color: var(--muted); }
 .stepper { display: flex; align-items: center; }
 .stepper button { width: 34px; height: 34px; padding: 0; background: var(--card); }
 .stepper button:hover:enabled { background: var(--hover); }
