@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -15,6 +15,7 @@ import { Engine, findMentions } from '../src/engine.js';
 import { readUpload } from '../src/files.js';
 import { parsePlan } from '../src/plan.js';
 import { readTalk } from '../src/talk.js';
+import { backUp, inspect, restore } from '../src/backup.js';
 import { createApp } from '../src/server.js';
 import { diffLines } from '../src/work.js';
 import { Store } from '../src/store.js';
@@ -486,6 +487,38 @@ test('a member can be removed or replaced at any time, also while speaking', asy
   assert.deepEqual(swapped.said(), ['甲', '丁']);
   assert.equal(new Set(swapped.store.members(swapped.room.id).map((m) => m.color)).size, 3);
   assert.equal(swapped.store.member(swapped.members[1].id).color, 1); // the others keep theirs
+});
+
+test('backups: one a day, the oldest go, and one can be restored', async () => {
+  const base = mkdtempSync(path.join(tmpdir(), 'boardroom-'));
+  const where = { dataDir: path.join(base, 'data'), backupDir: path.join(base, 'backup') };
+  mkdirSync(where.dataDir);
+  const open = () => new Store(path.join(where.dataDir, 'boardroom.db'));
+  let store = open();
+  const room = store.createRoom('重要');
+  store.addMessage(room.id, { authorType: 'user', authorName: '用户', text: '别丢' });
+  for (let day = 1; day <= 16; day++) await backUp(store.db, where.backupDir, new Date(2026, 0, day, 9));
+  const file = await backUp(store.db, where.backupDir, new Date(2026, 0, 16, 10));
+  const names = readdirSync(where.backupDir).sort();
+  assert.equal(names.length, 14);
+  assert.equal(names[0], '聊天记录-2026-01-03.db');
+  assert.deepEqual(inspect(file), { rooms: 1, messages: 1 });
+  store.deleteRoom(room.id);
+  store.createRoom('后来的');
+  store.close();
+
+  const kept = await restore(file, where);
+  store = open();
+  assert.deepEqual(store.rooms().map((r) => r.name), ['重要']);
+  assert.equal(store.messages(room.id)[0].text, '别丢');
+  store.close();
+  assert.equal(inspect(kept).rooms, 1); // what was there before is not lost either
+
+  writeFileSync(file, 'broken');
+  await assert.rejects(restore(file, where));
+  store = open();
+  assert.equal(store.rooms().length, 1); // a bad backup changes nothing
+  store.close();
 });
 
 test('claude: working is confined by its own permission rules', async () => {

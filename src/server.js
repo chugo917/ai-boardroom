@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createAdapters } from './adapters/index.js';
 import { Engine } from './engine.js';
 import { FileError, MAX_FILE_BYTES, readUpload } from './files.js';
+import { keepBackups, places } from './backup.js';
 import { Store } from './store.js';
 import { RESERVED } from './talk.js';
 import { WorkError, makeFolder, readDiff } from './work.js';
@@ -46,7 +47,7 @@ function text(value, label, max, { required = true } = {}) {
   return t;
 }
 
-export function createApp({ store, adapters, copies = null, workBase = null }) {
+export function createApp({ store, adapters, copies = null, workBase = null, backups = null }) {
   const clients = new Set();
   const emit = (event) => { for (const c of clients) c.write(`data: ${JSON.stringify(event)}\n\n`); };
   const hookUrl = (token) => `http://127.0.0.1:${server.address().port}/api/permission/${token}`;
@@ -80,7 +81,7 @@ export function createApp({ store, adapters, copies = null, workBase = null }) {
   const membersChanged = (roomId) => emit({ type: 'members', roomId });
 
   const routes = [
-    ['GET', /^\/api\/health$/, () => ({ app: 'ai-boardroom' })],
+    ['GET', /^\/api\/health$/, () => ({ app: 'ai-boardroom', backup: backups && { dir: backups.dir, at: backups.at, error: backups.error } })],
     ['GET', /^\/api\/rooms$/, () => store.rooms()],
     ['GET', /^\/api\/adapters$/, (_, __, query) => adapterList(query.has('force'))],
     ['POST', /^\/api\/adapters\/([\w-]+)\/login$/, async ([id]) => {
@@ -313,7 +314,7 @@ function openBrowser(url) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.BOARDROOM_PORT) || 4317;
-  const dataDir = process.env.BOARDROOM_DATA || path.join(ROOT, 'data');
+  const { dataDir, backupDir } = places();
   const open = process.argv.includes('--open');
   const url = `http://127.0.0.1:${port}/`;
   const cwd = path.join(dataDir, 'cli-workdir'); // an empty folder for the CLIs to run in
@@ -322,7 +323,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const store = new Store(path.join(dataDir, 'boardroom.db'));
   store.deleteUnsentFiles();
   const { server } = createApp({
-    store, adapters: createAdapters({ cwd, dataDir }),
+    store, backups: keepBackups(store.db, backupDir), adapters: createAdapters({ cwd, dataDir }),
     copies: path.join(dataDir, 'undo'), workBase: process.env.BOARDROOM_WORK || path.join(homedir(), 'AI Boardroom'),
   });
   server.on('error', async (e) => {

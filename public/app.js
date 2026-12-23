@@ -856,6 +856,16 @@ $('work').onchange = async (e) => {
   e.target.checked = await allowWork();
 };
 $('open-folder').onclick = attempt(() => roomApi('open-folder'));
+async function loadBackup() {
+  const { backup } = await api('GET', '/health');
+  $('backup').hidden = !backup;
+  if (!backup) return;
+  $('backup').className = backup.error ? 'bad' : '';
+  $('backup').textContent = backup.error ? `备份没有成功：${backup.error}` : backup.at ? `聊天记录已备份 ${clock(backup.at)}` : '正在备份聊天记录…';
+  $('backup').title = `每小时更新一次，保留最近 14 天。\n${backup.dir}`;
+}
+setTimeout(attempt(loadBackup), 1500);
+setInterval(attempt(loadBackup), 5 * 60_000);
 setInterval(attempt(() => loadAdapters()), 5 * 60_000); // notices when a quota is back
 $('toggle-side').onclick = () => $('app').classList.toggle('no-side');
 $('toggle-rooms').onclick = () => $('rooms').classList.toggle('open');
