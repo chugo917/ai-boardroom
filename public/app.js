@@ -749,6 +749,8 @@ $('theme').onclick = () => {
   toast(`外观：${THEMES[next]}`);
 };
 renderTheme();
+document.querySelector(`#size input[value=${document.documentElement.dataset.size}]`).checked = true;
+$('size').onchange = (e) => { document.documentElement.dataset.size = e.target.value; localStorage.setItem('size', e.target.value); composed(); };
 renderMic();
 
 // On a narrow window the panel covers the chat, so it starts closed there.

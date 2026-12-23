@@ -5,6 +5,7 @@ import { lines } from './lines.js';
 
 const SILENCE_LIMIT_MS = 3 * 60_000;
 const RETRY_MS = 3000;
+const FIRST_WORD_MS = 25_000; // a model that needs longer is overloaded
 
 /** Free daily limits start again at midnight in California. */
 export function nextReset(now = new Date()) {
@@ -16,7 +17,7 @@ export function nextReset(now = new Date()) {
  * Gemini through Google's API with the user's own free key. Only models that
  * Google lists as free are offered, and the key stays in `keyFile` on this PC.
  */
-export function createGemini({ keyFile, retryMs = RETRY_MS, base = 'https://generativelanguage.googleapis.com/v1beta' }) {
+export function createGemini({ keyFile, retryMs = RETRY_MS, firstWordMs = FIRST_WORD_MS, base = 'https://generativelanguage.googleapis.com/v1beta' }) {
   let key = existsSync(keyFile) ? readFileSync(keyFile, 'utf8').trim() : '';
   let rejected = false;
   let limit = null; // { resetsAt }
@@ -110,6 +111,8 @@ export function createGemini({ keyFile, retryMs = RETRY_MS, base = 'https://gene
       signal?.addEventListener('abort', onAbort, { once: true });
       if (signal?.aborted) onAbort();
       alive();
+      let slow = false;
+      const patience = setTimeout(() => { slow = true; stop.abort(); }, files.length ? firstWordMs * 4 : firstWordMs);
       try {
         const res = await fetch(`${base}/interactions?alt=sse`, {
           method: 'POST', headers: { ...headers(key), 'api-revision': '2026-05-20' }, signal: stop.signal,
@@ -133,7 +136,7 @@ export function createGemini({ keyFile, retryMs = RETRY_MS, base = 'https://gene
           if (!line.startsWith('data:')) return;
           let e;
           try { e = JSON.parse(line.slice(5)); } catch { return; } // "[DONE]"
-          if (e.event_type === 'step.delta' && e.delta?.type === 'text') { text += e.delta.text; onDelta?.(e.delta.text); }
+          if (e.event_type === 'step.delta' && e.delta?.type === 'text') { clearTimeout(patience); text += e.delta.text; onDelta?.(e.delta.text); }
           else if (e.event_type === 'interaction.completed') done = e.interaction;
           else if (e.event_type === 'error') failure = toError(0, e.error ?? {});
         });
@@ -147,11 +150,13 @@ export function createGemini({ keyFile, retryMs = RETRY_MS, base = 'https://gene
         };
       } catch (e) {
         if (signal?.aborted) throw new AdapterError('aborted', '已中断');
+        if (slow) throw toError(503, {});
         if (silent) throw new AdapterError('failed', 'Gemini 长时间没有响应');
         if (e instanceof AdapterError) throw e;
         throw new AdapterError('failed', '连不上 Gemini，请检查网络');
       } finally {
         clearTimeout(timer);
+        clearTimeout(patience);
         signal?.removeEventListener('abort', onAbort);
       }
     },

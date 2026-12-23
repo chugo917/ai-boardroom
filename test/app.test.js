@@ -461,6 +461,8 @@ test('gemini: key check, streaming, limits and pause', async (t) => {
   await assert.rejects(ask(a), /太忙/);
   assert.equal((await a.status()).state, 'online');
 
+  reply = (res) => { if (sent.model === 'gemini-helium') res.write('event: x\n\n'); else answer(res); };
+  assert.equal((await ask(createGemini({ keyFile, retryMs: 1, firstWordMs: 50, base: `http://127.0.0.1:${google.address().port}` }), { model: 'gemini-helium' })).model, 'Gemini 4 Hydrogen'); // too slow
   reply = (res) => res.write('event: x\n\n');
   const c = new AbortController();
   setTimeout(() => c.abort(), 100);
