@@ -3,6 +3,18 @@
 
 export const PLAN_START = '<plan>';
 export const PLAN_END = '</plan>';
+const RESULT = '<result>';
+const REDO = '要改';
+
+/** How a check of files ends. */
+export const RESULT_RULE = `最后另起一行写检查结果，只能是下面一种：\n${RESULT}通过</result>\n${RESULT}${REDO}</result>`;
+
+/** Splits the reply of a check, which may still be arriving, into text and result. */
+export function readResult(raw) {
+  const at = raw.indexOf(RESULT);
+  if (at < 0) return { text: raw.replace(/<(r(e(s(u(l(t)?)?)?)?)?)?$/, '').trim(), redo: false };
+  return { text: raw.slice(0, at).trim(), redo: raw.slice(at + RESULT.length).trimStart().startsWith(REDO) };
+}
 
 export function planInstructions({ limit, team, companies, workers }, me) {
   return [
@@ -12,7 +24,8 @@ export function planInstructions({ limit, team, companies, workers }, me) {
     '- 用户问“你们”怎么看，或要大家都说时，安排每位成员各说自己的看法，最后一位再给出综合结论。',
     '- 每个人做不同的部分，不重复。人选没有固定角色，按这次任务来定。',
     '- 只要分给了别人，最后一步必须是检查：由没有做过其他部分的人独立找错、改正，并把各部分合成一份完整的成果。',
-    workers && `- 只有 ${workers.join('、')} 能在工作文件夹里写文件，要写或改文件的部分只能给他们，最后一步的检查也由他们做，因为要当场改好。其他人可以在中间挑错。你自己能写文件时，这次就把东西做出来。`,
+    workers && `- 只有 ${workers.join('、')} 能在工作文件夹里写文件，要写或改文件的部分只能给他们。检查的人不能写文件也没关系：他提出问题，写的人会改，改完再检查，直到通过。你自己能写文件时，这次就动手把东西做出来，不要只写计划。`,
+    workers && '- 在第一项里加 "done"，用 60 字以内写明做到什么样算完成。用户说过标准就照用户的，没说就按他的目的来定，要能检查。',
     companies && `- 成员来自不同公司：${companies}。检查优先交给和主要作者不同公司的 AI，这样更容易发现盲点。`,
     '- files 写这个人必须看原文的附件名。不需要就不写，因为每多给一个人看都要再花一次额度。',
     '开头严格按这个格式写分工，每个 do 不超过 20 字，然后换行写正文：',
@@ -26,7 +39,7 @@ export function planInstructions({ limit, team, companies, workers }, me) {
  * more than `limit` steps, and a last step that is an independent check.
  * Returns null if there is no usable plan.
  */
-export function parsePlan(raw, { team, first, limit, workers = null }) {
+export function parsePlan(raw, { team, first, limit }) {
   const start = raw.indexOf(PLAN_START);
   const end = raw.indexOf(PLAN_END, start);
   if (start < 0 || end < 0) return null;
@@ -37,6 +50,7 @@ export function parsePlan(raw, { team, first, limit, workers = null }) {
   const clean = (x) => ({
     member: team.find((m) => m.name === String(x?.who ?? '').replace(/^@/, '')),
     do: String(x?.do ?? '').trim().slice(0, 60),
+    done: String(x?.done ?? '').trim().slice(0, 120),
     check: !!x?.check,
     files: Array.isArray(x?.files) ? x.files.map(String) : [],
   });
@@ -49,15 +63,7 @@ export function parsePlan(raw, { team, first, limit, workers = null }) {
     const last = rest.at(-1);
     const worked = new Set([first.id, ...rest.slice(0, -1).map((x) => x.member.id)]);
     if (worked.has(last.member.id)) last.member = team.find((m) => !worked.has(m.id)) ?? team.find((m) => m.id !== first.id) ?? last.member;
-    // Files can only be put right by someone who may write. Another one's check comes before.
-    const canFix = workers && (workers.find((m) => m.id !== first.id) ?? workers[0]);
-    if (canFix && !workers.some((m) => m.id === last.member.id)) {
-      if (rest.length + 1 < limit) {
-        last.check = false;
-        rest.push({ member: canFix, do: '按检查意见改好并验收', check: true, files: [] });
-      } else last.member = canFix;
-    }
   }
-  return [{ memberId: first.id, do: own.do, check: false, files: null },
+  return [{ memberId: first.id, do: own.do, done: own.done, check: false, files: null },
     ...rest.map((x) => ({ memberId: x.member.id, do: x.do || (x.check ? '检查并合成成果' : '继续完成'), check: x.check, files: x.files }))];
 }

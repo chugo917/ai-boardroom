@@ -31,6 +31,8 @@ const NEW_ROOM = [
   { name: 'Gemini', adapter: 'gemini', model: 'gemini-helium' },
 ];
 
+const WORK_TURNS = 6;
+
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
@@ -123,6 +125,8 @@ export function createApp({ store, adapters, copies = null, workBase = null }) {
         patch.work = !!body.work;
         if (patch.work && !workBase) bad('这里不能使用工作文件夹');
         if (patch.work) patch.workDir = room.workDir || makeFolder(workBase, room);
+        // Making, checking, putting right and checking again needs more than a talk does.
+        if (patch.work && !room.work) patch.maxTurns = Math.max(room.maxTurns, WORK_TURNS);
       }
       const updated = store.updateRoom(room.id, patch);
       roomsChanged();

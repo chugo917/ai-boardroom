@@ -11,6 +11,7 @@ const S = {
 };
 const PAGE = 100;
 const TEMPLATES = [
+  ['做一个东西', '分工动手做，检查好再交付', '帮我做：\n做到这样算完成：', true],
   ['评审方案', '找漏洞，给出改好的版本', '帮我评审下面这个方案：先找出最大的漏洞和风险，再给出改好的版本。\n\n方案：'],
   ['做决定', '比较选项，给出明确建议', '帮我做一个决定，比较各个选项，最后给出明确的建议和理由。\n\n我要决定的是：\n我的选项：\n我最在意的是：'],
   ['写文档', '分工写初稿，检查后交付', '帮我写一份可以直接用的文档。\n\n文档是：\n给谁看：\n必须包含：'],
@@ -122,6 +123,7 @@ function verdict(m) {
   const long = body.length > 700; // a result is there to be read; only fold what fills the screen
   const card = el('div', { className: 'verdict' }, el('p', { textContent: `${m.authorName}检查后的结果` }), el('div', { className: 'headline', textContent: headline }),
     body && el('div', { className: 'bubble' }, markdown(m.text.trim().slice(head.length), names())));
+  if (S.room.work) card.append(el('button', { type: 'button', className: 'open-result', textContent: '打开工作文件夹', onclick: attempt(() => roomApi('open-folder')) }));
   if (long) {
     const b = el('button', { type: 'button' });
     const show = () => {
@@ -141,7 +143,7 @@ const kb = (n) => (n < 1000 ? `${n} B` : n < 1e6 ? `${Math.round(n / 1000)} KB` 
 const fileChip = (f, ...more) => el('li', { className: 'file' }, icon('file'), el('span', { textContent: f.name, title: f.name }), el('small', { textContent: f.size ? kb(f.size) : '正在上传' }), ...more);
 const checkLabel = (s) => (s.check && !/检查|核对|审/.test(s.do) ? `检查：${s.do}` : s.do);
 /** How the AIs split a task, shown above the reply that decided it. */
-const planNode = (plan) => el('div', { className: 'plan' }, el('p', { textContent: '分工' }),
+const planNode = (plan) => el('div', { className: 'plan' }, plan[0].done && el('p', { textContent: `做到这样算完成：${plan[0].done}` }), el('p', { textContent: '分工' }),
   el('ol', {}, ...plan.map((s) => el('li', {}, avatar(s.name, { size: 24 }), el('b', { textContent: s.name }), el('span', { textContent: checkLabel(s) })))));
 
 const KIND = { new: '新建', changed: '修改', deleted: '删除' };
@@ -227,7 +229,7 @@ function renderEmpty() {
     el('h3', { textContent: active.length > 1 ? (S.room.mode === 'free' ? '说一句，让他们自己聊起来' : '交代一件事，AI 自己分工') : active.length ? `和 ${active[0].name} 聊聊` : '先在右侧添加一位 AI 成员' }),
     el('div', { className: 'cast' }, ...active.map((m) => el('div', {}, avatar(m.name, { size: 64 }),
       el('b', { textContent: m.name }), el('p', { textContent: memberState(m).state === 'limited' ? '额度受限' : adapterOf(m)?.company ?? '' })))),
-    el('div', { className: 'ideas' }, ...TEMPLATES.map(([name, what, text]) => el('button', { onclick: () => useTemplate(text) }, el('b', { textContent: name }), el('span', { textContent: what })))));
+    el('div', { className: 'ideas' }, ...TEMPLATES.map(([name, what, text, work]) => el('button', { onclick: attempt(async () => { if (!work || S.room.work || await allowWork()) useTemplate(text); }) }, el('b', { textContent: name }), el('span', { textContent: what })))));
 }
 
 /** Fills the input box; the cursor goes to the first blank to complete. */
@@ -235,7 +237,7 @@ function useTemplate(text) {
   endVoice();
   input.value = text;
   const blank = text.indexOf('：\n', text.indexOf('\n\n') + 1);
-  const at = text.includes('\n\n') && blank > 0 ? blank + 1 : text.length;
+  const at = blank > 0 ? blank + 1 : text.length;
   input.focus();
   input.setSelectionRange(at, at);
   composed();
@@ -311,7 +313,7 @@ function renderTrack() {
     const other = active.find((m) => m.id !== last?.memberId);
     if (last && active.length > 1) {
       if (S.room.mode === 'free') parts.push(act('继续聊', 'talk', 'primary'));
-      if (last.authorType === 'ai') parts.push(act(last.kind === 'conclusion' ? '换个人再检查' : `让${other.name}检查`, 'check'));
+      if (last.authorType === 'ai') parts.push(act(last.kind === 'conclusion' ? '换个人再检查' : S.room.work && S.messages.at(-1).text.includes('接着改') ? '接着改' : `让${other.name}检查`, 'check'));
       parts.push(act('大家都说', 'everyone'));
       if (last.kind !== 'conclusion') parts.push(act('分工合作', 'task'));
     }
@@ -767,10 +769,15 @@ $('mode').onchange = async (e) => { await saveRoom({ mode: e.target.value }); re
 $('turns-less').onclick = () => saveRoom({ [turnCap().key]: turnCap().value - 1 });
 $('turns-more').onclick = () => saveRoom({ [turnCap().key]: turnCap().value + 1 });
 $('web').onchange = (e) => saveRoom({ web: e.target.checked });
+/** Asks once per room; false if the user says no. */
+async function allowWork() {
+  if (!await confirmed('让 AI 在这个聊天室里动手做东西？', '会为这个聊天室建一个专用文件夹。AI 可以在里面新建和修改文件，每次改动都会列出来，可以撤销。运行命令、删除文件、打开网页，或者碰文件夹外面的东西，每次都要你点“允许”。做完会换一位检查，有问题就改，直到通过或到发言上限。动手比聊天更耗 Claude 额度。', '打开', false)) return false;
+  await saveRoom({ work: true, mode: 'auto' });
+  return S.room.work;
+}
 $('work').onchange = async (e) => {
-  const on = e.target.checked;
-  if (on && !await confirmed('让 AI 在这个聊天室里动手做东西？', '会为这个聊天室建一个专用文件夹。AI 可以在里面新建和修改文件，每次改动都会列出来，可以撤销。运行命令、删除文件、打开网页，或者碰文件夹外面的东西，每次都要你点“允许”。动手比聊天更耗 Claude 额度。', '打开', false)) { e.target.checked = false; return; }
-  await saveRoom({ work: on });
+  if (!e.target.checked) return saveRoom({ work: false });
+  e.target.checked = await allowWork();
 };
 $('open-folder').onclick = attempt(() => roomApi('open-folder'));
 setInterval(attempt(() => loadAdapters()), 5 * 60_000); // notices when a quota is back

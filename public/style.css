@@ -140,6 +140,7 @@ li.conclusion .content { max-width: none; flex: 1; }
 .verdict .bubble { background: none; padding: 8px 0 4px; border-radius: 0; }
 .verdict.folded .bubble { max-height: 118px; overflow: hidden; mask-image: linear-gradient(#000 45%, transparent); }
 .verdict > button { background: #ffffff1c; margin: 8px 0 6px; font-size: .94rem; color: inherit; }
+.verdict > .open-result { margin-right: 8px; }
 .verdict > button:hover { background: #ffffff30; }
 
 .bubble > * + * { margin-top: 7px; }

@@ -147,7 +147,7 @@ export function describeFolder(dir, paths = [], limit = 30_000) {
     left -= text.length;
     shown.push({ name: rel, text });
   }
-  return { files: files.slice(0, 100), more: Math.max(0, files.length - 100), shown };
+  return { files: files.slice(0, 100), more: Math.max(0, files.length - 100), shown, hidden: paths.filter((p) => files.includes(p) && !shown.some((f) => f.name === p)) };
 }
 
 /** A permission the CLI asks for, in words the user can judge. The detail is never shortened. */

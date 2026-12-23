@@ -89,10 +89,7 @@ test('plans are held to the limit and to an independent check', () => {
   assert.deepEqual(ids([['甲', 'a'], ['路人', 'b']], 3), [[1, false]]);
   assert.deepEqual(ids([['甲', 'a'], ['乙', 'b']], 2), [[1, false], [2, true]]);
   assert.equal(ids([], 3), undefined);
-  // Only 甲 and 乙 may write files: 丙's check is followed by someone who can put things right.
-  const work = (steps, limit) => parsePlan(plan(...steps), { team, first: team[0], limit, workers: team.slice(0, 2) }).map((s) => [s.memberId, s.check]);
-  assert.deepEqual(work([['甲', 'a'], ['丙', 'b', true]], 3), [[1, false], [3, false], [2, true]]);
-  assert.deepEqual(work([['甲', 'a'], ['丙', 'b', true]], 2), [[1, false], [2, true]]);
+  assert.equal(parsePlan('<plan>[{"who":"甲","do":"a","done":"能打开"}]</plan>', { team, first: team[0], limit: 3 })[0].done, '能打开');
 });
 
 test('everyone: each available member speaks once', async () => {
@@ -399,6 +396,54 @@ test('work: files in the folder, permission by click, undo', async () => {
   await t.engine.idle(t.room.id);
   assert.deepEqual(t.store.messages(t.room.id).at(-1).changes.files.map((f) => f.path), ['c.txt']);
   assert.deepEqual(diffLines('a\nb\nc', 'a\nc\nd'), [[' ', 'a'], ['-', 'b'], [' ', 'c'], ['+', 'd']]);
+});
+
+/** 甲 and 乙 can write files, 丙 (another company) can only look. */
+function workRoom({ limit = 6, behave }) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'boardroom-'));
+  const write = (text) => writeFileSync(path.join(dir, 'a.txt'), text);
+  const t = setup({ names: ['甲', '乙', '丙'], behave: (req, n) => behave(n, write, req) });
+  const fake = t.engine.adapters.get('fake');
+  fake.work = true;
+  t.engine.adapters.set('other', { ...fake, work: false });
+  t.store.db.prepare("UPDATE members SET adapter = 'other' WHERE id = ?").run(t.members[2].id);
+  Object.assign(t.engine, { copies: mkdtempSync(path.join(tmpdir(), 'boardroom-')), hookUrl: (x) => x });
+  t.store.updateRoom(t.room.id, { work: true, workDir: dir, maxTurns: limit });
+  const go = async (action = () => t.engine.userMessage(t.room.id, '做一个文件')) => { action(); await t.engine.idle(t.room.id); };
+  return { ...t, go, last: () => t.store.messages(t.room.id).at(-1) };
+}
+
+test('a team: made, checked, put right and checked again until it passes', async () => {
+  const t = workRoom({ behave: (n, write) => {
+    if (n === 1) { write('错的'); return '<plan>[{"who":"甲","do":"写文件","done":"内容正确"},{"who":"丙","do":"内容","check":true}]</plan>写好了'; }
+    if (n === 2) return '第一行错了\n<result>要改</result>';
+    if (n === 3) { write('对的'); return '改好了'; }
+    return '可以用了。打开 a.txt\n<result>通过</result>';
+  } });
+  await t.go();
+  assert.deepEqual(t.said(), ['甲', '丙', '甲', '丙']);
+  assert.deepEqual(t.tasks().map((m) => m.kind), ['', '', '', 'conclusion']);
+  assert.equal(t.tasks()[0].plan[0].done, '内容正确');
+  assert.match(t.calls[1].prompt, /「a.txt」的内容[^]*错的[^]*完成标准（内容正确）[^]*你不能改文件/);
+  assert.match(t.calls[2].prompt, /第一行错了[^]*逐条改好/);
+  assert.match(t.calls[3].prompt, /对的/);
+  assert.doesNotMatch(t.tasks().map((m) => m.text).join(), /result/);
+  assert.equal(t.engine.snapshot(t.room.id).run, null);
+});
+
+test('a team: work is always checked, and stops at the limit', async () => {
+  const bad = workRoom({ limit: 4, behave: (n, write, req) => (/独立检查/.test(req.prompt) ? '不行<result>要改</result>' : (write(String(n)), '做了')) });
+  await bad.go(); // the maker planned no check, so one is added, by the other company
+  assert.deepEqual(bad.said(), ['甲', '丙', '甲', '丙']);
+  assert.match(bad.last().text, /4 次发言的上限/);
+  await bad.go(() => bad.engine.check(bad.room.id)); // "接着改" goes on with a check
+  assert.equal(bad.calls.length, 8);
+  const talk = workRoom({ behave: () => '只是聊天' });
+  await talk.go();
+  assert.equal(talk.calls.length, 1); // nothing was made, nothing to check
+  const short = workRoom({ limit: 1, behave: (n, write) => (write('x'), '做了') });
+  await short.go();
+  assert.equal(short.calls.length, 1);
 });
 
 test('claude: working is confined by its own permission rules', async () => {

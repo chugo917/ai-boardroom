@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { AdapterError } from './adapters/base.js';
 import { KEEP_RECENT, buildRequest, filesFor, needsSummary, plainSummary, summaryRequest } from './context.js';
-import { PLAN_END, PLAN_START, parsePlan } from './plan.js';
+import { PLAN_END, PLAN_START, parsePlan, readResult } from './plan.js';
 import { readTalk } from './talk.js';
 import { changesSince, describeFolder, describeRequest, keepCopy, undo } from './work.js';
 
@@ -25,6 +25,8 @@ export function findMentions(text, members) {
  *   { memberId, do, check, files }   memberId null means "whoever is free"
  * A task starts with one step. Whoever takes it splits the work, which adds
  * the other steps, so a simple request costs one AI turn and no more.
+ * In a room with a work folder, a check that finds real problems sends the work
+ * back and is repeated, until it passes or the turns are used up.
  * In free talk each speaker decides who goes on, which adds one step at a time.
  */
 export class Engine {
@@ -51,7 +53,7 @@ export class Engine {
     const { run, live } = this.#state(roomId);
     return {
       run: run && {
-        paused: run.paused, index: run.index, planning: run.limit > 1 && !run.planned && !run.free,
+        paused: run.paused, index: run.index, planning: run.limit > 1 && !run.planned && !run.free && run.index === 0,
         free: run.free, limit: run.limit,
         steps: run.steps.map(({ memberId, do: task, check }) => ({ memberId, do: task, check })),
       },
@@ -158,7 +160,9 @@ export class Engine {
   /** Someone other than the last author checks the latest result. */
   check(roomId) {
     const last = this.store.contextMessages(roomId, 0).findLast((m) => m.authorType === 'ai');
-    this.#begin(roomId, { steps: [{ memberId: null, not: last?.memberId, check: true, do: '独立检查最新的内容，改正后重新交付' }] });
+    const room = this.store.room(roomId);
+    const step = { memberId: null, not: last?.memberId, check: true, do: room.work ? '最新做好的东西' : '独立检查最新的内容，改正后重新交付' };
+    this.#begin(roomId, { steps: [step], limit: room.work ? room.maxTurns : 1, planned: true });
   }
 
   speak(roomId, memberId) { this.#begin(roomId, { steps: [{ memberId }] }); }
@@ -191,10 +195,10 @@ export class Engine {
   idle(roomId) { return this.#state(roomId).chain; }
 
   // A new run replaces the old one. The current speaker finishes first.
-  #begin(roomId, { steps, limit = 1, everyone = false, free = false }) {
+  #begin(roomId, { steps, limit = 1, everyone = false, free = false, planned = false }) {
     const run = {
       steps: steps.map((x) => ({ do: '', check: false, files: null, ...x })),
-      limit, everyone, free, silent: 0, index: 0, planned: false, paused: false, partialId: null, failed: new Set(),
+      limit, everyone, free, silent: 0, index: 0, planned, done: '', writer: null, paused: false, partialId: null, failed: new Set(),
     };
     this.#state(roomId).run = run;
     this.#schedule(roomId, run);
@@ -228,6 +232,7 @@ export class Engine {
       }
       step.memberId = member.id;
       const outcome = await this.#turn(roomId, run, step, member);
+      if (outcome.made && !run.free) await this.#next(roomId, run, step, member, outcome);
       if (outcome.talk) await this.#follow(roomId, run, member, outcome.talk);
       if (outcome === 'aborted') return; // the step is taken again after resume
       if (outcome === 'error') {
@@ -243,6 +248,35 @@ export class Engine {
       s.run = null;
       this.#changed(roomId);
     }
+  }
+
+  /** Work in the folder: makes sure it is checked, and sent back if the check says so. */
+  async #next(roomId, run, step, member, { changed, redo }) {
+    const note = (text) => this.#post(roomId, { authorType: 'system', authorName: '系统', text });
+    if (changed && !step.check) run.writer = member.id;
+    const left = run.limit - run.steps.length;
+    const last = run.index === run.steps.length - 1;
+    if (step.check && redo) {
+      const writer = await this.#writer(roomId, run);
+      if (!writer) return note('检查认为还要改，但现在没有能动手的 AI。');
+      if (left < 1) return note(`到 ${run.limit} 次发言的上限了，检查认为还要改。点“接着改”再来一轮。`);
+      run.steps.push({ memberId: writer.id, do: '按检查意见改好', check: false, fix: true, files: null });
+      if (left > 1) run.steps.push({ memberId: member.id, not: writer.id, do: '改过的地方', check: true, files: null });
+    } else if (last && !step.check && changed) {
+      const others = (await this.#ready(roomId, run)).filter((m) => m.id !== member.id);
+      if (left > 0 && others.length) {
+        // Prefer a check by another company; it has other blind spots.
+        const checker = others.find((m) => m.adapter !== member.adapter) ?? others[0];
+        run.steps.push({ memberId: checker.id, not: member.id, do: '做好的东西', check: true, files: null });
+      } else if (run.limit > 1) note('做好了，但发言次数用完或没有别的 AI，所以没有人检查过。');
+    }
+  }
+
+  /** Who should put things right: the one who made them, or else anyone who can. */
+  async #writer(roomId, run) {
+    const able = (await this.#ready(roomId, run)).filter((m) => this.adapters.get(m.adapter).work);
+    const maker = run.writer ?? this.store.contextMessages(roomId, 0).findLast((m) => m.changes && !m.changes.undone)?.memberId;
+    return able.find((m) => m.id === maker) ?? able[0] ?? null;
   }
 
   /** Adds the next turn of a free talk, unless it has come to an end. */
@@ -315,7 +349,7 @@ export class Engine {
       const room = this.store.room(roomId);
       if (!room) return 'aborted';
       const team = await this.#ready(roomId, run);
-      const planning = run.index === 0 && run.limit > 1 && team.length > 1 && !run.free;
+      const planning = run.index === 0 && run.limit > 1 && team.length > 1 && !run.free && !(run.planned && step.check);
       if (planning) { run.steps.length = 1; step.do = ''; run.planned = false; } // a retry plans again
       const recent = this.store.contextMessages(roomId, room.summaryUpto);
       const company = (m) => this.adapters.get(m.adapter).company ?? '其他';
@@ -334,12 +368,13 @@ export class Engine {
         this.asking.set(token, { roomId, live });
         this.#changed(roomId);
       }
-      const changed = recent.findLast((m) => m.changes && !m.changes.undone)?.changes.files.filter((f) => f.after).map((f) => f.path);
+      const changed = [...new Set(recent.filter((m) => m.changes && !m.changes.undone).reverse().flatMap((m) => m.changes.files.filter((f) => f.after).map((f) => f.path)))];
+      const checksFiles = works && step.check;
       const folder = works ? { dir: room.workDir, ...describeFolder(room.workDir, work ? [] : changed) } : null;
       const workTeam = works ? team.filter((m) => this.adapters.get(m.adapter).work).map((m) => m.name) : [];
       const request = buildRequest({
         room, member, step, recent,
-        steps: run.steps, index: run.index,
+        steps: run.steps, index: run.index, done: run.done,
         members: this.store.members(roomId),
         plan: planning ? { limit: run.limit, team: names, companies, workers: workTeam.length ? workTeam : null } : null,
         talk: run.free ? { limit: run.limit, turn: run.index + 1, team: names, companies } : null,
@@ -351,7 +386,7 @@ export class Engine {
       let raw = '';
       let sent = 0; // how much of the visible text was passed on
       const show = () => {
-        const visible = run.free ? readTalk(raw).text : this.#visible(raw, planning && (() => this.#plan(roomId, run, raw, team, member)));
+        const visible = run.free ? readTalk(raw).text : checksFiles ? readResult(raw).text : this.#visible(raw, planning && (() => this.#plan(roomId, run, raw, team, member)));
         if (visible.length <= sent) return;
         const text = visible.slice(sent);
         const first = live.phase !== 'replying';
@@ -373,7 +408,8 @@ export class Engine {
       if (planning) this.#plan(roomId, run, raw, team, member);
       const talk = run.free && readTalk(raw);
       const changes = this.#changes(roomId, run);
-      const text = (talk ? talk.text : this.#visible(raw).trim()) || (changes ? '改好了。' : '');
+      const result = checksFiles && !talk && readResult(raw);
+      const text = (talk ? talk.text : result ? result.text : this.#visible(raw).trim()) || (changes ? '改好了。' : '');
       if (!text && talk && run.index > 0) return { talk }; // nothing to add this time
       if (!text) throw new AdapterError('failed', '没有返回内容');
       const shared = run.steps.length > 1;
@@ -381,11 +417,11 @@ export class Engine {
       this.#post(roomId, {
         authorType: 'ai', authorName: member.name, memberId: member.id, model: reply.model ?? model,
         text: reply.sources ? `${text}\n\n查过的网页：${reply.sources}` : text,
-        kind: step.check ? 'conclusion' : '',
-        plan: planning && shared ? run.steps.map((x) => ({ name: this.store.member(x.memberId)?.name ?? '', do: x.do, check: x.check })) : null,
+        kind: step.check && !result?.redo ? 'conclusion' : '',
+        plan: planning && shared ? run.steps.map((x) => ({ name: this.store.member(x.memberId)?.name ?? '', do: x.do, check: x.check, done: x.done })) : null,
         changes, tokensIn: reply.tokensIn, tokensOut: reply.tokensOut,
       });
-      return { talk };
+      return { talk, made: works, changed: !!changes, redo: !!result?.redo };
     } catch (e) {
       s.live = null;
       if (live.text.trim()) {
@@ -419,11 +455,11 @@ export class Engine {
   /** Adds the steps the first speaker planned. */
   #plan(roomId, run, raw, team, member) {
     if (run.planned) return;
-    const workers = this.copies && this.store.room(roomId)?.work ? team.filter((m) => this.adapters.get(m.adapter).work) : [];
-    const steps = parsePlan(raw, { team, first: member, limit: run.limit, workers: workers.length ? workers : null });
+    const steps = parsePlan(raw, { team, first: member, limit: run.limit });
     if (!steps) return; // no usable plan: the reply stands on its own
     run.planned = true;
     run.steps[0].do = steps[0].do;
+    run.steps[0].done = run.done = steps[0].done;
     run.steps.push(...steps.slice(1));
     this.#changed(roomId);
   }
