@@ -62,7 +62,7 @@ test('a lead: plans, hands out work, hears back and closes', async () => {
     '@甲 大纲好了', '@甲 成本 5 元',
     '<plan>\n[ ] 写大纲（乙）：三段\n[x] 算成本（丙）\n</plan>\n@乙 少了第三段，补上。\n<next>乙</next>',
     '@甲 补好了',
-    '<plan>\n[x] 写大纲（乙）：三段\n[x] 算成本（丙）\n</plan>\n方案做好了。\n<next>完成</next>'];
+    '方案做好了。\n<next>完成</next>'];
   const t = setup({ names: ['甲', '乙', '丙'], behave: (_, n) => replies[n - 1] });
   t.store.updateRoom(t.room.id, { maxTurns: 8 });
   t.engine.emit = (e) => { if (e.type === 'delta') seen.push(e.text); if (e.live) seen.push(e.live.text); };

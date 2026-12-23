@@ -502,6 +502,7 @@ export class Engine {
       const after = lead ? await this.#decide(roomId, run, member, lead, !!changes) : null;
       const began = !run.plan;
       if (lead?.plan) run.plan = lead.plan;
+      else if (after?.done && run.plan) run.plan = run.plan.map((x) => ({ ...x, done: true })); // it says the goal is reached
       s.live = null;
       this.#post(roomId, {
         authorType: 'ai', authorName: member.name, memberId: member.id, model: reply.model ?? model,
