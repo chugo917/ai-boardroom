@@ -4,6 +4,7 @@ import { AdapterError } from './base.js';
 import { lines } from './lines.js';
 
 const SILENCE_LIMIT_MS = 3 * 60_000;
+const RETRY_MS = 3000;
 
 /** Free daily limits start again at midnight in California. */
 export function nextReset(now = new Date()) {
@@ -15,10 +16,11 @@ export function nextReset(now = new Date()) {
  * Gemini through Google's API with the user's own free key. Only models that
  * Google lists as free are offered, and the key stays in `keyFile` on this PC.
  */
-export function createGemini({ keyFile, base = 'https://generativelanguage.googleapis.com/v1beta' }) {
+export function createGemini({ keyFile, retryMs = RETRY_MS, base = 'https://generativelanguage.googleapis.com/v1beta' }) {
   let key = existsSync(keyFile) ? readFileSync(keyFile, 'utf8').trim() : '';
   let rejected = false;
   let limit = null; // { resetsAt }
+  const busy = new Map(); // model id -> until when it is tried last
 
   const headers = (k) => ({ 'x-goog-api-key': k, 'content-type': 'application/json' });
   const errorOf = async (res) => (await res.json().catch(() => null))?.error ?? {};
@@ -33,7 +35,7 @@ export function createGemini({ keyFile, base = 'https://generativelanguage.googl
       limit = { resetsAt: daily ? nextReset() : Date.now() + 60_000 };
       return new AdapterError('limited', daily ? 'Gemini 今天的免费额度已用完' : 'Gemini 免费额度限制了速度，请等一分钟');
     }
-    if (status === 503) return new AdapterError('failed', 'Gemini 现在太忙，请稍后再试');
+    if (status === 503 || code === 'service_unavailable') return Object.assign(new AdapterError('failed', 'Gemini 的免费服务器现在太忙，试了几个型号都不行，请过几分钟再试'), { busy: true });
     return new AdapterError('failed', `Gemini 出错：${String(message || status).slice(0, 300)}`);
   }
 
@@ -41,7 +43,7 @@ export function createGemini({ keyFile, base = 'https://generativelanguage.googl
     id: 'gemini',
     label: 'Gemini（谷歌免费 key）',
     company: 'Google',
-    models: [{ id: 'gemini-helium', label: 'Gemini Helium' }, { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen' }, { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' }],
+    models: [{ id: 'gemini-helium', label: 'Gemini Helium' }, { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen' }, { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' }, { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite' }],
     summaryModel: null,
 
     async status() {
@@ -70,9 +72,33 @@ export function createGemini({ keyFile, base = 'https://generativelanguage.googl
       limit = null;
     },
 
-    async generate({ system, prompt, files = [], model, signal, onDelta }) {
+    /**
+     * Google's free servers are often overloaded for some seconds. So a busy
+     * model is tried twice, then the other free ones once each.
+     */
+    async generate({ model, onDelta, onRetry, ...request }) {
       const st = await this.status();
       if (st.state !== 'online') throw new AdapterError(st.state, st.detail);
+      const first = this.models.find((m) => m.id === model) ?? this.models[0];
+      const order = [first, first, ...this.models.filter((m) => m !== first)];
+      const isBusy = (m) => (busy.get(m.id) ?? 0) > Date.now();
+      order.sort((a, b) => isBusy(a) - isBusy(b));
+      let started = false;
+      for (const [i, m] of order.entries()) {
+        try {
+          const reply = await this.once({ ...request, model: m.id, onDelta: (t) => { started = true; onDelta?.(t); } });
+          return { ...reply, model: m.label };
+        } catch (e) {
+          if (!e.busy || started || i === order.length - 1) throw e;
+          busy.set(m.id, Date.now() + 60_000);
+          onRetry?.();
+          if (i === 0) await new Promise((r) => setTimeout(r, retryMs));
+          if (request.signal?.aborted) throw new AdapterError('aborted', '已中断');
+        }
+      }
+    },
+
+    async once({ system, prompt, files = [], model, signal, onDelta }) {
       const stop = new AbortController();
       let silent = false;
       let timer;
@@ -88,7 +114,7 @@ export function createGemini({ keyFile, base = 'https://generativelanguage.googl
         const res = await fetch(`${base}/interactions?alt=sse`, {
           method: 'POST', headers: { ...headers(key), 'api-revision': '2026-05-20' }, signal: stop.signal,
           body: JSON.stringify({
-            model: model || this.models[0].id,
+            model,
             system_instruction: system,
             input: [...files.map((f) => ({ type: f.mime.startsWith('image/') ? 'image' : 'document', data: f.data.toString('base64'), mime_type: f.mime })),
               { type: 'text', text: prompt }],

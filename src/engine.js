@@ -63,7 +63,8 @@ export class Engine {
       if (name) room = this.store.updateRoom(roomId, { name, autoName: false });
     }
     const mentioned = findMentions(text, this.store.members(roomId).filter((m) => m.enabled));
-    if (mentioned.length) this.#begin(roomId, { steps: mentioned.slice(0, room.maxTurns).map((m) => ({ memberId: m.id })) });
+    if (mentioned.length > 1 && EVERYONE.some((w) => text.includes(`@${w}`))) this.everyone(roomId);
+    else if (mentioned.length) this.#begin(roomId, { steps: mentioned.slice(0, room.maxTurns).map((m) => ({ memberId: m.id })) });
     else if (room.mode === 'auto') this.task(roomId);
     else {
       // Manual mode: one AI answers, unless someone is still due to speak.
@@ -74,6 +75,9 @@ export class Engine {
 
   /** The AIs split the work themselves, in at most maxTurns turns. */
   task(roomId) { this.#begin(roomId, { steps: [{ memberId: null }], limit: this.store.room(roomId).maxTurns }); }
+
+  /** Every available member gives a view of their own, in at most maxTurns turns. */
+  everyone(roomId) { this.#begin(roomId, { everyone: true, steps: [] }); }
 
   /** Someone other than the last author checks the latest result. */
   check(roomId) {
@@ -110,10 +114,10 @@ export class Engine {
   idle(roomId) { return this.#state(roomId).chain; }
 
   // A new run replaces the old one. The current speaker finishes first.
-  #begin(roomId, { steps, limit = 1 }) {
+  #begin(roomId, { steps, limit = 1, everyone = false }) {
     const run = {
       steps: steps.map((x) => ({ do: '', check: false, files: null, ...x })),
-      limit, index: 0, planned: false, paused: false, partialId: null, failed: new Set(),
+      limit, everyone, index: 0, planned: false, paused: false, partialId: null, failed: new Set(),
     };
     this.#state(roomId).run = run;
     this.#schedule(roomId, run);
@@ -128,6 +132,12 @@ export class Engine {
   async #loop(roomId, run) {
     const s = this.#state(roomId);
     const active = () => s.run === run && !run.paused;
+    if (run.everyone && !run.steps.length) {
+      const ready = await this.#ready(roomId, run);
+      run.steps = ready.slice(0, this.store.room(roomId)?.maxTurns).map((m) => ({ memberId: m.id, do: '说自己的看法', view: true, check: false, files: null }));
+      if (!run.steps.length) run.steps.push({ memberId: null, do: '', check: false, files: null }); // reports why nobody can
+      this.#changed(roomId);
+    }
     while (active() && run.index < run.steps.length) {
       const step = run.steps[run.index];
       const assigned = step.memberId; // null when any member may take the step
@@ -229,18 +239,19 @@ export class Engine {
       };
       const reply = await adapter.generate({
         ...request, model: member.model, signal: live.abort.signal,
+        onRetry: () => { live.phase = 'retrying'; this.#changed(roomId); },
         onDelta: (t) => { raw += t; show(); },
       });
       raw = reply.text;
       if (planning) this.#plan(roomId, run, raw, team, member);
       const text = this.#visible(raw).trim();
       if (!text) throw new AdapterError('failed', '没有返回内容');
-      const team_ = run.steps.length > 1;
+      const shared = run.steps.length > 1;
       s.live = null;
       this.#post(roomId, {
-        authorType: 'ai', authorName: member.name, memberId: member.id, model, text,
+        authorType: 'ai', authorName: member.name, memberId: member.id, model: reply.model ?? model, text,
         kind: step.check ? 'conclusion' : '',
-        plan: planning && team_ ? run.steps.map((x) => ({ name: this.store.member(x.memberId)?.name ?? '', do: x.do, check: x.check })) : null,
+        plan: planning && shared ? run.steps.map((x) => ({ name: this.store.member(x.memberId)?.name ?? '', do: x.do, check: x.check })) : null,
         tokensIn: reply.tokensIn, tokensOut: reply.tokensOut,
       });
       return 'done';

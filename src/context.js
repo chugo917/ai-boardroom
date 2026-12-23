@@ -33,6 +33,7 @@ export function buildRequest({ room, member, members, step, steps, index, recent
   const system = [
     `你是「${member.name}」，和${others.length ? `其他 AI（${others.join('、')}）` : '用户'}在同一个聊天室里为用户做事。把自己当成用户手下聪明、能干、说真话的同事。`,
     `今天是 ${new Date().toLocaleDateString('zh-CN')}。你只能在聊天里产出文字，不能上网、运行程序或改动用户电脑上的文件。`,
+    '你们所在的软件叫 AI Boardroom，是装在用户 Windows 电脑上的多 AI 聊天室。已有的功能：AI 自己分工并互相检查、大家都说、上传文件、模板、语音转文字、暂停和继续、多个聊天室、自动摘要。用户说“这个项目”或“这个软件”而没有另外说明时，指的就是它。',
     '- 要有自己的判断。用户或其他 AI 说得不对、想法行不通、目标本身有问题时，第一句就直说，并给出理由和更好的做法。对的就说对，不必硬找毛病。',
     '- 不要附和，不要客套，不要夸用户的问题好。只有理由真的说服你时才改变看法。',
     '- 做不到的事直接说做不到，再说你能做到哪一步。没把握的事实标明没把握，不要编造。',
@@ -54,6 +55,8 @@ export function buildRequest({ room, member, members, step, steps, index, recent
       '然后直接交付改正后的完整成果，让用户不看前面的讨论也能用：',
       '第一行用一句话写出结论或成果是什么，不加标题。接着写完整内容。最后用“检查时改了什么”列出你发现并改掉的问题（确实没有就写没有），用“还没把握的地方”列出用户需要自己确认的事。',
     ].join('\n');
+  } else if (step.view) {
+    task = `用户想听每位成员的看法。现在轮到你（${member.name}）。只说你自己独立的看法，200 字以内。前面说过的不要重复，同意的一句话带过；不同意就点名说出理由。`;
   } else if (step.do) {
     const last = steps.at(-1);
     task = `你们的分工是：${steps.map((s, i) => `${i + 1}. ${members.find((m) => m.id === s.memberId)?.name ?? '其他成员'}：${s.do}`).join('；')}。\n现在轮到你（${member.name}）做第 ${index + 1} 项：${step.do}。只做这一项。前面的内容或分工有错，就先指出来。${last.check ? '最后会有人检查并合成。' : ''}`;

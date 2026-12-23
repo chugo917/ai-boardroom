@@ -133,7 +133,7 @@ export function createApp({ store, adapters }) {
       if (!store.unsentFile(Number(id))) throw new HttpError(404, '文件不存在或已经发送');
       store.deleteFile(Number(id));
     }],
-    ['POST', /^\/api\/rooms\/(\d+)\/(task|check|pause|resume|stop)$/, ([id, action]) => { engine[action](needRoom(id).id); }],
+    ['POST', /^\/api\/rooms\/(\d+)\/(task|everyone|check|pause|resume|stop)$/, ([id, action]) => { engine[action](needRoom(id).id); }],
 
     ['POST', /^\/api\/rooms\/(\d+)\/members$/, ([id], body) => {
       const room = needRoom(id);

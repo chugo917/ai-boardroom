@@ -89,6 +89,20 @@ test('plans are held to the limit and to an independent check', () => {
   assert.equal(ids([], 3), undefined);
 });
 
+test('everyone: each available member speaks once', async () => {
+  const t = setup({ names: ['甲', '乙', '丙'] });
+  t.engine.adapters.set('off', { id: 'off', models: [], status: async () => ({ state: 'limited' }) });
+  t.store.db.prepare("UPDATE members SET adapter = 'off' WHERE id = ?").run(t.members[1].id);
+  t.engine.userMessage(t.room.id, '@所有人 怎么看');
+  await t.engine.idle(t.room.id);
+  assert.deepEqual(t.said(), ['甲', '丙']);
+  assert.match(t.calls[1].prompt, /每位成员的看法/);
+  t.engine.everyone(t.room.id);
+  await t.engine.idle(t.room.id);
+  assert.deepEqual(t.said(), ['甲', '丙', '甲', '丙']);
+  assert.ok(t.store.messages(t.room.id).every((m) => m.authorType !== 'system'));
+});
+
 test('a check goes to someone other than the last author', async () => {
   const t = setup({ mode: 'manual' });
   t.engine.userMessage(t.room.id, '问题');
@@ -340,7 +354,7 @@ test('gemini: key check, streaming, limits and pause', async (t) => {
   await new Promise((r) => google.listen(0, '127.0.0.1', r));
   t.after(() => { google.close(); google.closeAllConnections(); });
   const keyFile = path.join(mkdtempSync(path.join(tmpdir(), 'boardroom-')), 'key.txt');
-  const make = () => createGemini({ keyFile, base: `http://127.0.0.1:${google.address().port}` });
+  const make = () => createGemini({ keyFile, retryMs: 1, base: `http://127.0.0.1:${google.address().port}` });
   const a = make();
   assert.equal((await a.status()).needsKey, true);
   await assert.rejects(a.setKey('bad'), /不接受/);
@@ -353,8 +367,18 @@ test('gemini: key check, streaming, limits and pause', async (t) => {
     { event_type: 'interaction.completed', interaction: { usage: { total_input_tokens: 5, total_output_tokens: 2, total_thought_tokens: 1 } } }));
   let streamed = '';
   const r = await a.generate({ system: 's', prompt: 'p', model: 'gemini-helium', files: [{ name: 'a.pdf', mime: 'application/pdf', data: Buffer.from('x') }], onDelta: (d) => { streamed += d; } });
-  assert.deepEqual([r, streamed], [{ text: '你好', tokensIn: 5, tokensOut: 3 }, '你好']);
+  assert.deepEqual([r, streamed], [{ text: '你好', tokensIn: 5, tokensOut: 3, model: 'Gemini Helium' }, '你好']);
   assert.deepEqual([sent.store, sent.input.map((i) => i.type)], [false, ['document', 'text']]);
+
+  const answer = reply;
+  const tried = [];
+  reply = (res) => { tried.push(sent.model); if (tried.length < 3) { res.writeHead(503); return res.end('{"error":{"code":"service_unavailable"}}'); } answer(res); };
+  let retries = 0;
+  assert.equal((await ask(a, { model: 'gemini-helium', onRetry: () => { retries++; } })).model, 'Gemini 4 Hydrogen');
+  assert.deepEqual([tried, retries], [['gemini-helium', 'gemini-helium', 'gemini-4-hydrogen'], 2]);
+  reply = (res) => { res.writeHead(503); res.end('{}'); };
+  await assert.rejects(ask(a), /太忙/);
+  assert.equal((await a.status()).state, 'online');
 
   reply = (res) => res.write('event: x\n\n');
   const c = new AbortController();
