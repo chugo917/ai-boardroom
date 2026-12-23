@@ -55,14 +55,17 @@ test('auto mode alternates and stops at 3 turns; the last one concludes', async 
   assert.equal(t.engine.snapshot(t.room.id).run, null);
 });
 
-test('manual mode answers only when named', async () => {
+test('manual mode: one real AI answers, or the named one', async () => {
   const t = setup({ mode: 'manual' });
+  t.engine.adapters.set('sim', { ...createSimulated(), id: 'sim' });
+  t.store.db.prepare("UPDATE members SET adapter = 'sim' WHERE id = ?").run(t.members[0].id);
   t.engine.userMessage(t.room.id, '大家好');
   await t.engine.idle(t.room.id);
-  assert.deepEqual(t.said(), []);
-  t.engine.userMessage(t.room.id, '@乙 你说');
+  assert.deepEqual(t.said(), ['乙']); // 甲 is scripted
+  t.store.addMember(t.room.id, { name: '丙', adapter: 'fake', model: 'x' });
+  t.engine.userMessage(t.room.id, '@丙 你说');
   await t.engine.idle(t.room.id);
-  assert.deepEqual(t.said(), ['乙']);
+  assert.deepEqual(t.said(), ['乙', '丙']);
 });
 
 test('an AI can hand over to another AI with @', async () => {

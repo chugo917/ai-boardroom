@@ -18,6 +18,7 @@ export function findMentions(text, members) {
 /**
  * Runs the discussions. Each room has at most one run:
  *   queue      member ids that must speak, or null for a free discussion
+ *   single     one default member answers, when the user named nobody
  *   remaining  AI turns left
  */
 export class Engine {
@@ -54,6 +55,11 @@ export class Engine {
     const mentioned = findMentions(text, this.store.members(roomId).filter((m) => m.enabled));
     if (mentioned.length) this.#begin(roomId, mentioned.slice(0, room.maxTurns).map((m) => m.id));
     else if (room.mode === 'auto') this.#begin(roomId, null);
+    else {
+      // Manual mode: one AI answers, unless someone is still due to speak.
+      const { run } = this.#state(roomId);
+      if (!run || run.paused || run.remaining <= 1) this.#begin(roomId, null, { single: true });
+    }
   }
 
   /** Starts a free discussion of up to maxTurns AI turns. */
@@ -88,9 +94,9 @@ export class Engine {
   idle(roomId) { return this.#state(roomId).chain; }
 
   // A new run replaces the old one. The current speaker finishes first.
-  #begin(roomId, queue) {
-    const total = queue ? queue.length : this.store.room(roomId).maxTurns;
-    const run = { queue, total, remaining: total, paused: false, lastSpeaker: null, skip: new Set() };
+  #begin(roomId, queue, { single = false } = {}) {
+    const total = single ? 1 : queue ? queue.length : this.store.room(roomId).maxTurns;
+    const run = { queue, single, total, remaining: total, paused: false, lastSpeaker: null, skip: new Set() };
     this.#state(roomId).run = run;
     this.#schedule(roomId, run);
   }
@@ -142,6 +148,11 @@ export class Engine {
       if (run.skip.has(m.id)) continue;
       const st = await this.adapters.get(m.adapter)?.status();
       if (st?.state === 'online') ready.push(m);
+    }
+    if (run.single) {
+      // Prefer a real AI. If it is unavailable, choosing it shows the reason.
+      const real = (m) => !this.adapters.get(m.adapter)?.scripted;
+      return ready.find(real) ?? members.find(real) ?? ready[0] ?? null;
     }
     const last = this.store.contextMessages(roomId, 0).at(-1);
     if (last?.authorType === 'ai') {

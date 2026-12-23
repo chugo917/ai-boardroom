@@ -159,8 +159,8 @@ function renderHeader() {
 function renderSettings() {
   const auto = S.room.mode === 'auto';
   document.querySelector(`#mode input[value=${S.room.mode}]`).checked = true;
-  $('mode-help').textContent = auto ? '你发消息后，AI 成员会自动轮流讨论。' : 'AI 只在你 @ 它、点“发言”或点“开始讨论”时说话。';
-  $('hint').textContent = auto ? `Enter 发送，Shift+Enter 换行。发送后最多有 ${S.room.maxTurns} 次 AI 发言。` : 'Enter 发送，Shift+Enter 换行。手动模式下，用 @ 指定谁来回答。';
+  $('mode-help').textContent = auto ? '你发消息后，AI 成员会自动轮流讨论。' : '你发消息后，由一位 AI 回答。用 @ 可以指定谁来答，点“开始讨论”让大家轮流说。';
+  $('hint').textContent = auto ? `Enter 发送，Shift+Enter 换行。发送后最多有 ${S.room.maxTurns} 次 AI 发言。` : 'Enter 发送，Shift+Enter 换行。发送后由一位 AI 回答，也可以用 @ 指定成员。';
   if (document.activeElement !== $('max-turns')) $('max-turns').value = S.room.maxTurns;
   $('summary-text').textContent = S.room.summary || '讨论变长后，较早的内容会压缩成摘要显示在这里。';
 }

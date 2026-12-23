@@ -22,6 +22,7 @@ export function createSimulated({ thinkMs = 700, charMs = 25 } = {}) {
     label: '模拟成员（不用额度）',
     models: [{ id: 'script', label: '固定台词' }],
     summaryModel: null,
+    scripted: true,
     async status() { return { state: 'online', detail: '固定台词，不是真实 AI' }; },
     async generate({ signal, onDelta }) {
       const text = `【模拟】${LINES[turn++ % LINES.length]}`;
