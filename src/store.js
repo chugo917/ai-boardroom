@@ -42,6 +42,7 @@ CREATE INDEX IF NOT EXISTS messages_by_room ON messages (room_id, id);
 const ADDED = [
   ['rooms', 'auto_name', 'INTEGER NOT NULL DEFAULT 0'], // named after the first message
   ['members', 'host', 'INTEGER NOT NULL DEFAULT 0'], // speaks last and concludes
+  ['messages', 'model', "TEXT NOT NULL DEFAULT ''"], // label of the model that wrote it
   ['messages', 'kind', "TEXT NOT NULL DEFAULT ''"], // '', 'conclusion' or 'error'
 ];
 
@@ -55,7 +56,7 @@ const toMember = (m) => m && {
 };
 const toMessage = (m) => m && {
   id: m.id, roomId: m.room_id, authorType: m.author_type, authorName: m.author_name,
-  memberId: m.member_id, text: m.text, status: m.status, kind: m.kind,
+  memberId: m.member_id, text: m.text, status: m.status, kind: m.kind, model: m.model,
   tokensIn: m.tokens_in, tokensOut: m.tokens_out, createdAt: m.created_at,
 };
 
@@ -123,12 +124,12 @@ export class Store {
   deleteMember(id) { this.db.prepare('DELETE FROM members WHERE id = ?').run(id); }
 
   // Messages
-  addMessage(roomId, { authorType, authorName, memberId = null, text, status = 'done', kind = '', tokensIn = null, tokensOut = null }) {
+  addMessage(roomId, { authorType, authorName, memberId = null, text, status = 'done', kind = '', model = '', tokensIn = null, tokensOut = null }) {
     const now = Date.now();
     const { lastInsertRowid } = this.db.prepare(`INSERT INTO messages
-      (room_id, author_type, author_name, member_id, text, status, kind, tokens_in, tokens_out, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(roomId, authorType, authorName, memberId, text, status, kind, tokensIn, tokensOut, now);
+      (room_id, author_type, author_name, member_id, text, status, kind, model, tokens_in, tokens_out, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(roomId, authorType, authorName, memberId, text, status, kind, model, tokensIn, tokensOut, now);
     this.db.prepare('UPDATE rooms SET updated_at = ? WHERE id = ?').run(now, roomId);
     return toMessage(this.db.prepare('SELECT * FROM messages WHERE id = ?').get(lastInsertRowid));
   }

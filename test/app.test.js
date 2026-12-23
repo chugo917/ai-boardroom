@@ -234,6 +234,7 @@ test('http: full flow, validation and foreign origins', async (t) => {
   await engine.idle(room.id);
   const data = await (await call('GET', `/rooms/${room.id}`)).json();
   assert.deepEqual(data.messages.map((m) => m.authorName), ['用户', '模拟评审']);
+  assert.equal(data.messages[1].model, '固定台词');
 
   assert.equal((await call('PATCH', `/rooms/${room.id}`, { maxTurns: 0 })).status, 400);
   assert.equal((await call('POST', `/rooms/${room.id}/messages`, { text: ' ' })).status, 400);

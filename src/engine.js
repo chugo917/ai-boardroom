@@ -191,6 +191,7 @@ export class Engine {
     const s = this.#state(roomId);
     const adapter = this.adapters.get(member.adapter);
     const live = { memberId: member.id, name: member.name, text: '', phase: 'thinking', since: Date.now(), abort: new AbortController() };
+    const model = adapter?.models.find((m) => m.id === member.model)?.label?.replace(/（.*/, '') ?? '';
     s.live = live;
     if (run.partialId) { // the interrupted text is replaced by the new reply
       this.store.deleteMessage(run.partialId);
@@ -221,12 +222,12 @@ export class Engine {
       });
       if (!reply.text) throw new AdapterError('failed', '没有返回内容');
       s.live = null;
-      this.#post(roomId, { authorType: 'ai', authorName: member.name, memberId: member.id, kind: isFinal ? 'conclusion' : '', ...reply });
+      this.#post(roomId, { authorType: 'ai', authorName: member.name, memberId: member.id, model, kind: isFinal ? 'conclusion' : '', ...reply });
       return 'done';
     } catch (e) {
       s.live = null;
       if (live.text.trim()) {
-        run.partialId = this.#post(roomId, { authorType: 'ai', authorName: member.name, memberId: member.id, text: live.text, status: 'interrupted' });
+        run.partialId = this.#post(roomId, { authorType: 'ai', authorName: member.name, memberId: member.id, model, text: live.text, status: 'interrupted' });
       }
       if (e.code === 'aborted') return 'aborted';
       this.#post(roomId, { authorType: 'system', authorName: '系统', kind: 'error', memberId: member.id, text: `${member.name} 无法回复：${e.message}` });

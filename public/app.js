@@ -117,13 +117,12 @@ function messageNode(m, previous) {
   }
   const user = m.authorType === 'user';
   const first = !sameGroup(previous, m);
-  const author = memberById(m.memberId);
   const name = el('b', { textContent: m.authorName });
   name.style.color = `color-mix(in oklab, ${colorOf(m.authorName)} 78%, var(--text))`;
   const li = el('li', { className: [m.authorType, first && 'first', m.status, m.kind].filter(Boolean).join(' ') },
     !user && avatar(m.authorName),
     el('div', { className: 'content' },
-      !user && first && el('div', { className: 'who' }, name, author && modelOf(author), m.kind === 'conclusion' && el('span', { className: 'tag', textContent: '结论' })),
+      !user && first && el('div', { className: 'who' }, name, m.model, m.kind === 'conclusion' && el('span', { className: 'tag', textContent: '结论' })),
       el('div', { className: 'bubble' }, markdown(m.text, names())),
       el('div', { className: 'stamp' }, m.status === 'sending' ? '正在发送' : clock(m.createdAt), m.status === 'interrupted' && '已中断',
         !user && copyButton(m.text))));
@@ -181,7 +180,7 @@ function renderLive() {
   if (!S.live) return node?.remove();
   if (node?.dataset.member !== String(S.live.memberId)) {
     node?.remove();
-    node = messageNode({ authorType: 'ai', authorName: S.live.name, memberId: S.live.memberId, text: '', createdAt: Date.now() });
+    node = messageNode({ authorType: 'ai', authorName: S.live.name, memberId: S.live.memberId, model: modelOf(memberById(S.live.memberId)), text: '', createdAt: Date.now() });
     node.id = 'live';
     node.dataset.member = S.live.memberId;
     node.querySelector('.stamp').remove();
