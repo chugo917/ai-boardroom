@@ -244,7 +244,7 @@ function renderTrack() {
 function memberState(m) {
   if (S.live?.memberId === m.id) return { state: phase(), label: VERB[phase()] };
   if (!m.enabled) return { state: 'offline', label: '不参加' };
-  const st = adapterOf(m)?.status ?? { state: 'offline' };
+  const st = adapterOf(m)?.status ?? { state: 'offline', detail: '正在检查状态…' };
   if (st.state === 'limited') return { state: 'limited', label: `额度受限，${clock(st.resetsAt)} 恢复` };
   if (st.state === 'online') return { state: 'online', label: '在线' };
   return { state: 'offline', label: st.detail || '离线' };
@@ -549,8 +549,9 @@ narrow.addEventListener('change', fitSide);
 fitSide();
 
 attempt(async () => {
-  [S.adapters, S.teams] = await Promise.all([api('GET', '/adapters'), api('GET', '/teams')]);
-  await loadRooms();
+  S.teams = await api('GET', '/teams');
+  await loadRooms(); // show the chat first; checking the sign-in takes a moment
   connect();
   input.focus();
+  await loadAdapters();
 })();
