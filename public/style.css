@@ -259,8 +259,8 @@ li.user .files { justify-content: flex-end; }
 #gemini-dialog ol { list-style: decimal; padding-left: 1.4em; margin-bottom: 16px; }
 #gemini-dialog a { color: var(--accent); }
 #gemini-dialog .notice { font-size: .89rem; background: var(--raised); border-radius: 12px; padding: 10px 14px; margin-bottom: 8px; }
-#member-list li { background: var(--card); border-radius: 14px; padding: 9px 11px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
-#member-list .open { display: flex; align-items: center; gap: 12px; background: none; padding: 0; text-align: left; border-radius: 10px; }
+#member-list li { background: var(--card); border-radius: 14px; padding: 9px 6px 9px 11px; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px; align-items: center; }
+#member-list .open { display: flex; align-items: center; gap: 9px; background: none; padding: 0; text-align: left; border-radius: 10px; }
 #member-list b { display: block; font-weight: 600; line-height: 1.4; }
 #member-list small { display: block; font-size: .89rem; line-height: 1.4; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
 #member-list small.limited { color: var(--warn); white-space: normal; }
@@ -268,8 +268,10 @@ li.user .files { justify-content: flex-end; }
 #member-list li, #member-list .open { cursor: grab; user-select: none; }
 #member-list li.dragging, #member-list li.dragging * { cursor: grabbing; }
 #member-list li.dragging { box-shadow: 0 6px 20px rgb(0 0 0 / .18); outline: 2px solid var(--accent); }
+#member-list .more { grid-column: 3; background: none; color: var(--muted); padding: 5px 3px; border-radius: 8px; line-height: 1; }
+#member-list .more:hover { color: var(--text); background: var(--bg); }
 #member-list .off { opacity: .55; }
-#member-list .say { font-size: .89rem; padding: 5px 12px; border-radius: 20px; }
+#member-list .say { font-size: .89rem; padding: 5px 9px; border-radius: 20px; }
 fieldset { border: 0; padding: 3px; margin: 10px 0 8px; display: flex; background: light-dark(#dde0e8, #1a1e26); border-radius: 13px; }
 legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 fieldset label { flex: 1; position: relative; text-align: center; cursor: pointer; }

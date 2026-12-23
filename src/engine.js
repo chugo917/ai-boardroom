@@ -192,6 +192,21 @@ export class Engine {
     return s.chain;
   }
 
+  /** A member is gone, or no longer takes part. Work goes on with `heir`, or with whoever is there. */
+  leave(roomId, memberId, heir = null) {
+    const { run, live } = this.#state(roomId);
+    if (run) {
+      const next = run.index + (live?.memberId === memberId ? 1 : 0);
+      if (!heir) run.steps = run.steps.filter((x, i) => i < next || !x.view || x.memberId !== memberId);
+      run.steps.forEach((x, i) => { if (i >= next && x.memberId === memberId) x.memberId = heir; });
+    }
+    if (live?.memberId === memberId) {
+      live.left = { heir };
+      live.abort.abort();
+    }
+    this.#changed(roomId);
+  }
+
   idle(roomId) { return this.#state(roomId).chain; }
 
   // A new run replaces the old one. The current speaker finishes first.
@@ -235,6 +250,11 @@ export class Engine {
       if (outcome.made && !run.free) await this.#next(roomId, run, step, member, outcome);
       if (outcome.talk) await this.#follow(roomId, run, member, outcome.talk);
       if (outcome === 'aborted') return; // the step is taken again after resume
+      if (outcome.left) {
+        if (outcome.left.heir) { step.memberId = outcome.left.heir; continue; }
+        // Somebody else does the step, unless the user wanted to hear just this member.
+        if (!step.view && (run.limit > 1 || assigned === null)) { step.memberId = null; continue; }
+      }
       if (outcome === 'error') {
         run.failed.add(member.id);
         // In a task somebody else takes over. A member the user named does not
@@ -428,6 +448,10 @@ export class Engine {
         run.partialId = this.#post(roomId, { authorType: 'ai', authorName: member.name, memberId: member.id, model, text: live.text, status: 'interrupted' });
       }
       if (run.copy) this.#keepChanges(roomId, run, `${member.name}停下之前`);
+      if (e.code === 'aborted' && live.left && s.run === run && !run.paused) {
+        run.partialId = null; // what was said stays
+        return { left: live.left };
+      }
       if (e.code === 'aborted') return 'aborted';
       this.#post(roomId, { authorType: 'system', authorName: '系统', kind: 'error', memberId: member.id, text: `${member.name} 无法回复：${e.message}` });
       return 'error';

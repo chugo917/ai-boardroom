@@ -58,17 +58,15 @@ function icon(name) {
   return svg;
 }
 
-const hash = (text) => [...text].reduce((h, c) => (h * 31 + c.codePointAt(0)) >>> 0, 7);
 const byAge = (members) => [...members].sort((a, b) => a.id - b.id);
 const colorOf = (name) => {
-  // By age, so that a new order keeps everyone's colour; colours repeat only after all are in use.
-  const i = byAge(S.members).findIndex((m) => m.name === name);
-  return COLORS[(i >= 0 ? i : hash(name)) % COLORS.length];
+  const m = S.members.find((x) => x.name === name);
+  return m ? COLORS[m.color % COLORS.length] : '#7d8394'; // grey: no longer in the room
 };
 const avatar = (name, { size = 38, state } = {}) => face({ color: colorOf(name), part: partOf(S.members.find((m) => m.name === name)), size, state });
 /** Up to three small faces that stand for a room. */
-const group = (members) => el('span', { className: 'group' }, ...byAge(members).slice(0, 3).map((m, i) =>
-  face({ color: COLORS[i % COLORS.length], part: partOf(m), size: members.length > 1 ? 24 : 38 })));
+const group = (members) => el('span', { className: 'group' }, ...byAge(members).slice(0, 3).map((m) =>
+  face({ color: COLORS[m.color % COLORS.length], part: partOf(m), size: members.length > 1 ? 24 : 38 })));
 
 const clock = (ms) => new Date(ms).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
 function dayName(ms) {
@@ -341,9 +339,10 @@ function renderMembers() {
   $('member-list').replaceChildren(...S.members.map((m) => {
     const st = memberState(m);
     const li = el('li', { className: m.enabled ? '' : 'off', onpointerdown: (e) => dragMember(e, li) },
-      el('button', { className: 'open', title: '点一下编辑，按住上下拖动可以换顺序（键盘：Alt+↑/↓）', onclick: () => editMember(m), onkeydown: (e) => nudgeMember(e, m) }, avatar(m.name, { size: 44, state: st.state }),
+      el('button', { className: 'open', title: '点一下修改、替换或移除，按住上下拖动可以换顺序（键盘：Alt+↑/↓）', onclick: () => editMember(m), onkeydown: (e) => nudgeMember(e, m) }, avatar(m.name, { size: 44, state: st.state }),
         el('span', {}, el('b', { textContent: m.name }), el('small', { className: st.state, textContent: [st.label, st.state === 'online' && modelOf(m)].filter(Boolean).join(' · ') }))),
-      m.enabled && el('button', { className: 'say', textContent: '发言', title: `让${m.name}现在发言`, disabled: st.state !== 'online', onclick: attempt(() => api('POST', `/members/${m.id}/speak`)) }));
+      m.enabled && el('button', { className: 'say', textContent: '发言', title: `让${m.name}现在发言`, disabled: st.state !== 'online', onclick: attempt(() => api('POST', `/members/${m.id}/speak`)) }),
+      el('button', { className: 'more', textContent: '⋯', title: '替换或移除', ariaLabel: `替换或移除${m.name}`, onclick: () => editMember(m) }));
     li.dataset.id = m.id;
     return li;
   }));
@@ -357,7 +356,7 @@ const orderMembers = attempt(async (ids) => {
 });
 
 function dragMember(e, li) {
-  if (e.button !== 0 || e.pointerType === 'touch' || e.target.closest('.say')) return;
+  if (e.button !== 0 || e.pointerType === 'touch' || e.target.closest('.say, .more')) return;
   const list = $('member-list');
   const from = e.clientY;
   const move = (ev) => {
@@ -437,7 +436,7 @@ function renderSettings() {
   $('mode-help').textContent = mode === 'free' ? '你说一句，AI 自己聊起来：互相接话、反驳、提新话题，聊完会自己停。你可以随时插话。' : mode === 'auto' ? '复杂的事由 AI 自己分工，最后换一位没参与的来检查。简单的问题只由一位回答。' : '每次只由一位 AI 回答，最省额度。用 @ 可以指定谁来答。';
   $('work').checked = S.room.work;
   $('open-folder').hidden = !S.room.work;
-  $('work-help').textContent = S.room.work ? '目前只有 Claude 能动手' : '让 AI 写文件，默认关闭';
+  $('work-help').textContent = S.room.work ? (canWork() ? '目前只有 Claude 能动手' : '没有能动手的成员，请加入 Claude') : '让 AI 写文件，默认关闭';
   renderHint();
   $('summary-text').replaceChildren(S.room.summary ? markdown(S.room.summary) : '讨论变长后，较早的内容会压缩成摘要，之后只发送摘要和最近的消息，节省额度。');
 }
@@ -496,10 +495,12 @@ const handlers = {
   rooms: loadRooms,
   adapters: () => loadAdapters(),
   members: async (e) => {
+    loadRooms(); // the faces in the list
     if (e.roomId !== S.room?.id) return;
     S.members = (await api('GET', `/rooms/${e.roomId}`)).members;
     following(renderMessages);
     renderStatus();
+    renderSettings();
   },
   message: ({ roomId, message }) => {
     const r = S.rooms.find((x) => x.id === roomId);
@@ -786,7 +787,11 @@ function fillModels(selected) {
   $('member-model').replaceChildren(...a.models.map((m) => el('option', { value: m.id, textContent: m.label })));
   if (selected) $('member-model').value = selected;
 }
-$('member-adapter').onchange = () => fillModels();
+
+/** Whether somebody in the room can write files, not counting `without`. */
+const canWork = (without) => S.members.some((m) => m.enabled && m.id !== without?.id && adapterOf(m)?.work);
+const NO_WORKER = '这里就没有能写文件的 AI 了，“可以动手做东西”会用不了，要再加入 Claude 才行。';
+const NAMES = { 'claude-code': 'Claude', 'codex-cli': 'GPT', gemini: 'Gemini', simulated: '模拟' };
 
 function editMember(m) {
   $('member-dialog-title').textContent = m ? '编辑成员' : '添加成员';
@@ -795,16 +800,31 @@ function editMember(m) {
   $('member-enabled-row').hidden = !m;
   $('member-adapter').replaceChildren(...S.adapters.map((a) => el('option', { value: a.id, textContent: a.label })));
   $('member-adapter').value = m?.adapter ?? 'claude-code';
-  $('member-adapter').disabled = !!m;
+  $('member-help').hidden = !m;
+  $('member-adapter').onchange = () => {
+    fillModels();
+    const adapter = $('member-adapter').value;
+    if (!m) return;
+    if (adapter === m.adapter) { $('member-name').value = m.name; return fillModels(m.model); }
+    // Another AI gets its own name, so that nobody takes the old messages for its words.
+    const free = (n) => !S.members.some((x) => x.name === n);
+    const base = NAMES[adapter] ?? adapter;
+    $('member-name').value = [base, ...[2, 3, 4, 5, 6, 7, 8, 9].map((i) => `${base}-${i}`)].find(free) ?? base;
+  };
   fillModels(m?.model);
   $('member-delete').hidden = !m;
   $('member-delete').onclick = attempt(async () => {
     $('member-dialog').close();
-    if (await confirmed(`移除${m.name}？`, '它会离开这个聊天室，说过的话会保留。', '移除')) await api('DELETE', `/members/${m.id}`);
+    if (await confirmed(`移除${m.name}？`, `只离开这个聊天室，说过的话会保留，以后也可以再加回来。${S.live?.memberId === m.id ? '它正在做的这一步会马上停下，需要的话由别的成员接手。' : ''}${S.room.work && canWork() && !canWork(m) ? `\n\n移除后，${NO_WORKER}` : ''}`, '移除')) await api('DELETE', `/members/${m.id}`);
   });
   openForm($('member-dialog'), () => {
+    const adapter = $('member-adapter').value;
     const body = { name: $('member-name').value, model: $('member-model').value, enabled: $('member-enabled').checked };
-    return m ? api('PATCH', `/members/${m.id}`, body) : api('POST', `/rooms/${S.room.id}/members`, { ...body, adapter: $('member-adapter').value });
+    if (!m) return api('POST', `/rooms/${S.room.id}/members`, { ...body, adapter });
+    const other = adapter !== m.adapter;
+    const lost = S.room.work && canWork() && !canWork(m) && !(other ? S.adapters.find((a) => a.id === adapter)?.work : body.enabled);
+    const save = other ? api('POST', `/members/${m.id}/replace`, { ...body, adapter }) : api('PATCH', `/members/${m.id}`, body);
+    return save.then(() => { if (lost) toast(NO_WORKER); });
   });
 }
 $('add-member').onclick = () => editMember(null);

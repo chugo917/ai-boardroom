@@ -458,6 +458,36 @@ test('members keep the order the user gives them, and the top one answers first'
   assert.equal(t.said()[0], '丙');
 });
 
+test('a member can be removed or replaced at any time, also while speaking', async () => {
+  const setupRun = () => {
+    let started; const speaking = new Promise((r) => { started = r; });
+    const t = setup({ names: ['甲', '乙', '丙'], behave: (req, n) => (n === 1 ? (req.onDelta('说到一半'), started(), new Promise((_, no) => req.signal.addEventListener('abort', () => no(new AdapterError('aborted', 'x'))))) : '接手了') });
+    return { ...t, speaking };
+  };
+  const others = (t) => t.store.members(t.room.id).map((m) => m.name);
+
+  const gone = setupRun();
+  gone.engine.userMessage(gone.room.id, '做事');
+  await gone.speaking;
+  gone.store.deleteMember(gone.members[0].id);
+  gone.engine.leave(gone.room.id, gone.members[0].id);
+  await gone.engine.idle(gone.room.id);
+  assert.deepEqual(others(gone), ['乙', '丙']);
+  assert.deepEqual(gone.tasks().map((m) => [m.authorName, m.text, m.status]), [['甲', '说到一半', 'interrupted'], ['乙', '接手了', 'done']]);
+  assert.equal(gone.engine.snapshot(gone.room.id).run, null);
+
+  const swapped = setupRun();
+  swapped.engine.userMessage(swapped.room.id, '做事');
+  await swapped.speaking;
+  const added = swapped.store.replaceMember(swapped.members[0].id, { name: '丁', adapter: 'fake' });
+  swapped.engine.leave(swapped.room.id, swapped.members[0].id, added.id);
+  await swapped.engine.idle(swapped.room.id);
+  assert.deepEqual(others(swapped), ['丁', '乙', '丙']); // in the same place
+  assert.deepEqual(swapped.said(), ['甲', '丁']);
+  assert.equal(new Set(swapped.store.members(swapped.room.id).map((m) => m.color)).size, 3);
+  assert.equal(swapped.store.member(swapped.members[1].id).color, 1); // the others keep theirs
+});
+
 test('claude: working is confined by its own permission rules', async () => {
   const a = fakeClaude('work', `out({ type: 'result', is_error: false, result: JSON.stringify([process.cwd(), process.argv.slice(3)]) });`);
   const dir = mkdtempSync(path.join(tmpdir(), 'boardroom-'));

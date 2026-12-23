@@ -205,13 +205,25 @@ export function createApp({ store, adapters, copies = null, workBase = null }) {
       if (body.model !== undefined) patch.model = memberModel(m.adapter, body.model);
       if (body.enabled !== undefined) patch.enabled = !!body.enabled;
       const updated = store.updateMember(m.id, patch);
+      if (m.enabled && !updated.enabled) engine.leave(m.roomId, m.id);
       membersChanged(m.roomId);
       return updated;
     }],
     ['DELETE', /^\/api\/members\/(\d+)$/, ([id]) => {
       const m = needMember(id);
       store.deleteMember(m.id);
+      engine.leave(m.roomId, m.id);
       membersChanged(m.roomId);
+    }],
+    ['POST', /^\/api\/members\/(\d+)\/replace$/, ([id], body) => {
+      const m = needMember(id);
+      if (!adapters.has(body.adapter)) bad('未知的 AI 类型');
+      const added = store.replaceMember(m.id, {
+        name: memberName(body.name, m.roomId, m.id), adapter: body.adapter, model: memberModel(body.adapter, body.model),
+      });
+      engine.leave(m.roomId, m.id, added.id);
+      membersChanged(m.roomId);
+      return added;
     }],
     ['POST', /^\/api\/members\/(\d+)\/speak$/, ([id]) => {
       const m = needMember(id);

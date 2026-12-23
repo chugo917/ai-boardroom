@@ -57,6 +57,7 @@ const ADDED = [
   ['rooms', 'work', 'INTEGER NOT NULL DEFAULT 0'], // members may work in work_dir
   ['rooms', 'work_dir', "TEXT NOT NULL DEFAULT ''"],
   ['members', 'position', 'INTEGER NOT NULL DEFAULT 0'], // the order the user put them in
+  ['members', 'color', 'INTEGER'], // stays the same when others come and go
   ['messages', 'changes', 'TEXT'], // JSON { copy, files, undone }, what the turn changed in work_dir
   ['rooms', 'run', 'TEXT'], // JSON, the work in progress, so a restart doesn't lose it
   ['messages', 'model', "TEXT NOT NULL DEFAULT ''"], // label of the model that wrote it
@@ -70,7 +71,7 @@ const toRoom = (r) => r && {
 };
 const toMember = (m) => m && {
   id: m.id, roomId: m.room_id, name: m.name, adapter: m.adapter,
-  model: m.model, enabled: !!m.enabled,
+  model: m.model, enabled: !!m.enabled, color: m.color,
 };
 const toMessage = (m) => m && {
   id: m.id, roomId: m.room_id, authorType: m.author_type, authorName: m.author_name,
@@ -90,6 +91,7 @@ export class Store {
       const known = this.db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column);
       if (!known) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
     }
+    this.db.exec('UPDATE members SET color = (SELECT COUNT(*) FROM members m WHERE m.room_id = members.room_id AND m.id < members.id) WHERE color IS NULL');
   }
 
   close() { this.db.close(); }
@@ -98,7 +100,7 @@ export class Store {
   rooms() {
     return this.db.prepare('SELECT * FROM rooms ORDER BY updated_at DESC, id DESC').all().map((r) => {
       const last = this.db.prepare('SELECT * FROM messages WHERE room_id = ? ORDER BY id DESC LIMIT 1').get(r.id);
-      return { ...toRoom(r), members: this.members(r.id).filter((m) => m.enabled).map(({ id, name, adapter }) => ({ id, name, adapter })), preview: last ? previewOf(toMessage(last)) : '' };
+      return { ...toRoom(r), members: this.members(r.id).filter((m) => m.enabled).map(({ id, name, adapter, color }) => ({ id, name, adapter, color })), preview: last ? previewOf(toMessage(last)) : '' };
     });
   }
 
@@ -135,9 +137,12 @@ export class Store {
   member(id) { return toMember(this.db.prepare('SELECT * FROM members WHERE id = ?').get(id)); }
 
   addMember(roomId, { name, adapter, model = '' }) {
-    const { lastInsertRowid } = this.db.prepare(`INSERT INTO members (room_id, name, adapter, model, position)
-      VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) FROM members WHERE room_id = ?))`)
-      .run(roomId, name, adapter, model, roomId);
+    const used = new Set(this.members(roomId).map((m) => m.color));
+    let color = 0;
+    while (used.has(color)) color++;
+    const { lastInsertRowid } = this.db.prepare(`INSERT INTO members (room_id, name, adapter, model, color, position)
+      VALUES (?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) FROM members WHERE room_id = ?))`)
+      .run(roomId, name, adapter, model, color, roomId);
     return this.member(lastInsertRowid);
   }
 
@@ -153,7 +158,28 @@ export class Store {
     ids.forEach((id, i) => set.run(i, id));
   }
 
-  deleteMember(id) { this.db.prepare('DELETE FROM members WHERE id = ?').run(id); }
+  /** What the member said stays. */
+  deleteMember(id) {
+    this.db.prepare('UPDATE messages SET member_id = NULL WHERE member_id = ?').run(id); // ids may be used again
+    this.db.prepare('DELETE FROM members WHERE id = ?').run(id);
+  }
+
+  /** Puts a new member in the place of another. */
+  replaceMember(id, member) {
+    const old = this.member(id);
+    this.db.exec('BEGIN');
+    try {
+      this.db.prepare("UPDATE members SET name = '/' || id WHERE id = ?").run(id); // the new one may take the name
+      const added = this.addMember(old.roomId, member);
+      this.db.prepare('UPDATE members SET position = (SELECT position FROM members WHERE id = ?) WHERE id = ?').run(id, added.id);
+      const ids = this.members(old.roomId).map((m) => m.id).filter((x) => x !== added.id);
+      ids[ids.indexOf(id)] = added.id;
+      this.deleteMember(id);
+      this.orderMembers(ids);
+      this.db.exec('COMMIT');
+      return this.member(added.id);
+    } catch (e) { this.db.exec('ROLLBACK'); throw e; }
+  }
 
   // Messages
   addMessage(roomId, { authorType, authorName, memberId = null, text, status = 'done', kind = '', model = '', plan = null, changes = null, tokensIn = null, tokensOut = null }, fileIds = []) {
