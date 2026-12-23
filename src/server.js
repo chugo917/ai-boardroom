@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
@@ -7,11 +7,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createAdapters } from './adapters/index.js';
 import { Engine } from './engine.js';
 import { Store } from './store.js';
+import { TEAMS } from './teams.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ASSETS = {
   '/': ['index.html', 'text/html'],
   '/app.js': ['app.js', 'text/javascript'],
+  '/markdown.js': ['markdown.js', 'text/javascript'],
   '/style.css': ['style.css', 'text/css'],
 };
 
@@ -68,10 +70,12 @@ export function createApp({ store, adapters }) {
       emit({ type: 'adapters' });
     }],
 
+    ['GET', /^\/api\/teams$/, () => TEAMS.map(({ id, label, description }) => ({ id, label, description }))],
     ['POST', /^\/api\/rooms$/, (_, body) => {
-      const room = store.createRoom(text(body.name, '聊天室名称', 40));
-      store.addMember(room.id, { name: 'Claude', adapter: 'claude-code', model: 'sonnet', persona: '提出具体、可执行的方案，并回应别人的质疑。' });
-      store.addMember(room.id, { name: '模拟评审', adapter: 'simulated', model: 'script' });
+      const team = TEAMS.find((t) => t.id === (body.team ?? TEAMS[0].id)) ?? bad('没有这个阵容');
+      // Without a name, the room is named after its first message.
+      const room = body.name ? store.createRoom(text(body.name, '聊天室名称', 40)) : store.createRoom('新聊天室', true);
+      for (const m of team.members) store.addMember(room.id, m);
       roomsChanged();
       return room;
     }],
@@ -82,7 +86,7 @@ export function createApp({ store, adapters }) {
     ['PATCH', /^\/api\/rooms\/(\d+)$/, ([id], body) => {
       const room = needRoom(id);
       const patch = {};
-      if (body.name !== undefined) patch.name = text(body.name, '聊天室名称', 40);
+      if (body.name !== undefined) Object.assign(patch, { name: text(body.name, '聊天室名称', 40), autoName: false });
       if (body.mode !== undefined) patch.mode = ['manual', 'auto'].includes(body.mode) ? body.mode : bad('讨论模式不对');
       if (body.maxTurns !== undefined) {
         patch.maxTurns = Number.isInteger(body.maxTurns) && body.maxTurns >= 1 && body.maxTurns <= 20 ? body.maxTurns : bad('发言次数要在 1 到 20 之间');
@@ -105,7 +109,7 @@ export function createApp({ store, adapters }) {
       engine.userMessage(room.id, text(body.text, '消息', 20000));
       roomsChanged();
     }],
-    ['POST', /^\/api\/rooms\/(\d+)\/(discuss|pause|resume)$/, ([id, action]) => { engine[action](needRoom(id).id); }],
+    ['POST', /^\/api\/rooms\/(\d+)\/(discuss|conclude|pause|resume|stop)$/, ([id, action]) => { engine[action](needRoom(id).id); }],
 
     ['POST', /^\/api\/rooms\/(\d+)\/members$/, ([id], body) => {
       const room = needRoom(id);
@@ -115,6 +119,7 @@ export function createApp({ store, adapters }) {
         adapter: body.adapter,
         model: memberModel(body.adapter, body.model),
         persona: text(body.persona ?? '', '角色说明', 1000, { required: false }),
+        host: !!body.host,
       });
       membersChanged(room.id);
       return member;
@@ -126,6 +131,7 @@ export function createApp({ store, adapters }) {
       if (body.model !== undefined) patch.model = memberModel(m.adapter, body.model);
       if (body.persona !== undefined) patch.persona = text(body.persona, '角色说明', 1000, { required: false });
       if (body.enabled !== undefined) patch.enabled = !!body.enabled;
+      if (body.host !== undefined) patch.host = !!body.host;
       const updated = store.updateMember(m.id, patch);
       membersChanged(m.roomId);
       return updated;
@@ -200,8 +206,11 @@ export function createApp({ store, adapters }) {
   return { server, engine };
 }
 
+/** Opens the app in its own Edge window, or in the default browser. */
 function openBrowser(url) {
-  spawn('explorer.exe', [url], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
+  const edge = [process.env['ProgramFiles(x86)'], process.env.ProgramFiles]
+    .map((dir) => dir && path.join(dir, 'Microsoft', 'Edge', 'Application', 'msedge.exe')).find((f) => f && existsSync(f));
+  spawn(edge ?? 'explorer.exe', [edge ? `--app=${url}` : url], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

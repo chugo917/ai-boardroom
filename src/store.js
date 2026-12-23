@@ -38,24 +38,38 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS messages_by_room ON messages (room_id, id);
 `;
 
+// Columns added after the first version, for databases made before them.
+const ADDED = [
+  ['rooms', 'auto_name', 'INTEGER NOT NULL DEFAULT 0'], // named after the first message
+  ['members', 'host', 'INTEGER NOT NULL DEFAULT 0'], // speaks last and concludes
+  ['messages', 'kind', "TEXT NOT NULL DEFAULT ''"], // '', 'conclusion' or 'error'
+];
+
 const toRoom = (r) => r && {
-  id: r.id, name: r.name, mode: r.mode, maxTurns: r.max_turns,
+  id: r.id, name: r.name, mode: r.mode, maxTurns: r.max_turns, autoName: !!r.auto_name,
   summary: r.summary, summaryUpto: r.summary_upto, updatedAt: r.updated_at,
 };
 const toMember = (m) => m && {
   id: m.id, roomId: m.room_id, name: m.name, adapter: m.adapter,
-  model: m.model, persona: m.persona, enabled: !!m.enabled,
+  model: m.model, persona: m.persona, enabled: !!m.enabled, host: !!m.host,
 };
 const toMessage = (m) => m && {
   id: m.id, roomId: m.room_id, authorType: m.author_type, authorName: m.author_name,
-  memberId: m.member_id, text: m.text, status: m.status,
+  memberId: m.member_id, text: m.text, status: m.status, kind: m.kind,
   tokensIn: m.tokens_in, tokensOut: m.tokens_out, createdAt: m.created_at,
 };
+
+/** One line of plain text for the room list. */
+export const previewOf = (m) => `${m.authorName}：${m.text}`.replace(/[*`#>|]+/g, '').replace(/\s+/g, ' ').slice(0, 80);
 
 export class Store {
   constructor(file) {
     this.db = new DatabaseSync(file);
     this.db.exec(SCHEMA);
+    for (const [table, column, type] of ADDED) {
+      const known = this.db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column);
+      if (!known) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+    }
   }
 
   close() { this.db.close(); }
@@ -63,22 +77,22 @@ export class Store {
   // Rooms
   rooms() {
     return this.db.prepare('SELECT * FROM rooms ORDER BY updated_at DESC, id DESC').all().map((r) => {
-      const last = this.db.prepare('SELECT author_name, text FROM messages WHERE room_id = ? ORDER BY id DESC LIMIT 1').get(r.id);
-      return { ...toRoom(r), preview: last ? `${last.author_name}：${last.text}`.replace(/\s+/g, ' ').slice(0, 80) : '' };
+      const last = this.db.prepare('SELECT * FROM messages WHERE room_id = ? ORDER BY id DESC LIMIT 1').get(r.id);
+      return { ...toRoom(r), preview: last ? previewOf(toMessage(last)) : '' };
     });
   }
 
   room(id) { return toRoom(this.db.prepare('SELECT * FROM rooms WHERE id = ?').get(id)); }
 
-  createRoom(name) {
+  createRoom(name, autoName = false) {
     const now = Date.now();
-    const { lastInsertRowid } = this.db.prepare('INSERT INTO rooms (name, created_at, updated_at) VALUES (?, ?, ?)').run(name, now, now);
+    const { lastInsertRowid } = this.db.prepare('INSERT INTO rooms (name, auto_name, created_at, updated_at) VALUES (?, ?, ?, ?)').run(name, autoName ? 1 : 0, now, now);
     return this.room(lastInsertRowid);
   }
 
   updateRoom(id, patch) {
     const r = { ...this.room(id), ...patch };
-    this.db.prepare('UPDATE rooms SET name = ?, mode = ?, max_turns = ? WHERE id = ?').run(r.name, r.mode, r.maxTurns, id);
+    this.db.prepare('UPDATE rooms SET name = ?, mode = ?, max_turns = ?, auto_name = ? WHERE id = ?').run(r.name, r.mode, r.maxTurns, r.autoName ? 1 : 0, id);
     return this.room(id);
   }
 
@@ -93,31 +107,33 @@ export class Store {
 
   member(id) { return toMember(this.db.prepare('SELECT * FROM members WHERE id = ?').get(id)); }
 
-  addMember(roomId, { name, adapter, model = '', persona = '' }) {
-    const { lastInsertRowid } = this.db.prepare('INSERT INTO members (room_id, name, adapter, model, persona) VALUES (?, ?, ?, ?, ?)')
-      .run(roomId, name, adapter, model, persona);
+  addMember(roomId, { name, adapter, model = '', persona = '', host = false }) {
+    const { lastInsertRowid } = this.db.prepare('INSERT INTO members (room_id, name, adapter, model, persona, host) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(roomId, name, adapter, model, persona, host ? 1 : 0);
     return this.member(lastInsertRowid);
   }
 
   updateMember(id, patch) {
     const m = { ...this.member(id), ...patch };
-    this.db.prepare('UPDATE members SET name = ?, model = ?, persona = ?, enabled = ? WHERE id = ?')
-      .run(m.name, m.model, m.persona, m.enabled ? 1 : 0, id);
+    this.db.prepare('UPDATE members SET name = ?, model = ?, persona = ?, enabled = ?, host = ? WHERE id = ?')
+      .run(m.name, m.model, m.persona, m.enabled ? 1 : 0, m.host ? 1 : 0, id);
     return this.member(id);
   }
 
   deleteMember(id) { this.db.prepare('DELETE FROM members WHERE id = ?').run(id); }
 
   // Messages
-  addMessage(roomId, { authorType, authorName, memberId = null, text, status = 'done', tokensIn = null, tokensOut = null }) {
+  addMessage(roomId, { authorType, authorName, memberId = null, text, status = 'done', kind = '', tokensIn = null, tokensOut = null }) {
     const now = Date.now();
     const { lastInsertRowid } = this.db.prepare(`INSERT INTO messages
-      (room_id, author_type, author_name, member_id, text, status, tokens_in, tokens_out, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(roomId, authorType, authorName, memberId, text, status, tokensIn, tokensOut, now);
+      (room_id, author_type, author_name, member_id, text, status, kind, tokens_in, tokens_out, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(roomId, authorType, authorName, memberId, text, status, kind, tokensIn, tokensOut, now);
     this.db.prepare('UPDATE rooms SET updated_at = ? WHERE id = ?').run(now, roomId);
     return toMessage(this.db.prepare('SELECT * FROM messages WHERE id = ?').get(lastInsertRowid));
   }
+
+  deleteMessage(id) { this.db.prepare('DELETE FROM messages WHERE id = ?').run(id); }
 
   /** The latest `limit` messages before id `before`, oldest first. */
   messages(roomId, { before = Number.MAX_SAFE_INTEGER, limit = 100 } = {}) {

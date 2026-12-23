@@ -37,8 +37,8 @@ export class Engine {
   snapshot(roomId) {
     const { run, live } = this.#state(roomId);
     return {
-      run: run && { paused: run.paused, remaining: run.remaining, total: run.total },
-      live: live && { memberId: live.memberId, name: live.name, text: live.text, phase: live.text ? 'replying' : 'thinking' },
+      run: run && { paused: run.paused, remaining: run.remaining, total: run.total, spoken: run.spoken },
+      live: live && { memberId: live.memberId, name: live.name, text: live.text, since: live.since, phase: live.text ? 'replying' : live.phase },
     };
   }
 
@@ -46,12 +46,18 @@ export class Engine {
 
   #post(roomId, message) {
     if (!this.store.room(roomId)) return; // deleted meanwhile
-    this.emit({ type: 'message', roomId, message: this.store.addMessage(roomId, message) });
+    const saved = this.store.addMessage(roomId, message);
+    this.emit({ type: 'message', roomId, message: saved });
+    return saved.id;
   }
 
   userMessage(roomId, text) {
     this.#post(roomId, { authorType: 'user', authorName: '用户', text });
-    const room = this.store.room(roomId);
+    let room = this.store.room(roomId);
+    if (room.autoName) {
+      const name = text.replace(/@\S+/g, '').trim().split('\n')[0].slice(0, 40);
+      if (name) room = this.store.updateRoom(roomId, { name, autoName: false });
+    }
     const mentioned = findMentions(text, this.store.members(roomId).filter((m) => m.enabled));
     if (mentioned.length) this.#begin(roomId, mentioned.slice(0, room.maxTurns).map((m) => m.id));
     else if (room.mode === 'auto') this.#begin(roomId, null);
@@ -64,6 +70,9 @@ export class Engine {
 
   /** Starts a free discussion of up to maxTurns AI turns. */
   discuss(roomId) { this.#begin(roomId, null); }
+
+  /** The host sums up now. Without a host, the last speaker's successor does. */
+  conclude(roomId) { this.#begin(roomId, null, { single: true, conclude: true }); }
 
   speak(roomId, memberId) { this.#begin(roomId, [memberId]); }
 
@@ -94,9 +103,9 @@ export class Engine {
   idle(roomId) { return this.#state(roomId).chain; }
 
   // A new run replaces the old one. The current speaker finishes first.
-  #begin(roomId, queue, { single = false } = {}) {
+  #begin(roomId, queue, { single = false, conclude = false } = {}) {
     const total = single ? 1 : queue ? queue.length : this.store.room(roomId).maxTurns;
-    const run = { queue, single, total, remaining: total, paused: false, lastSpeaker: null, skip: new Set() };
+    const run = { queue, single, conclude, spoken: [], partialId: null, total, remaining: total, paused: false, lastSpeaker: null, skip: new Set() };
     this.#state(roomId).run = run;
     this.#schedule(roomId, run);
   }
@@ -114,7 +123,7 @@ export class Engine {
       const member = await this.#next(roomId, run);
       if (!active()) return;
       if (!member) {
-        this.#post(roomId, { authorType: 'system', authorName: '系统', text: '没有可以发言的 AI 成员，讨论已停止。' });
+        this.#post(roomId, { authorType: 'system', authorName: '系统', text: await this.#whyNobody(roomId) });
         break;
       }
       const outcome = await this.#turn(roomId, run, member);
@@ -122,6 +131,7 @@ export class Engine {
       if (outcome === 'error') run.skip.add(member.id);
       if (run.queue) run.queue.shift();
       run.lastSpeaker = member.id;
+      if (outcome === 'done') run.spoken.push(member.id);
       run.remaining--;
       this.#changed(roomId);
     }
@@ -129,6 +139,14 @@ export class Engine {
       s.run = null;
       this.#changed(roomId);
     }
+  }
+
+  async #whyNobody(roomId) {
+    const members = this.store.members(roomId).filter((m) => m.enabled);
+    if (!members.length) return '这个聊天室里没有参加讨论的 AI 成员，请在右侧添加或启用。';
+    const states = await Promise.all(members.map((m) => this.adapters.get(m.adapter)?.status()));
+    const reasons = new Set(states.filter((s) => s && s.state !== 'online').map((s) => s.detail));
+    return `现在没有能发言的 AI${reasons.size ? `：${[...reasons].join('；')}` : ''}。`;
   }
 
   async #next(roomId, run) {
@@ -149,37 +167,48 @@ export class Engine {
       const st = await this.adapters.get(m.adapter)?.status();
       if (st?.state === 'online') ready.push(m);
     }
-    if (run.single) {
+    // The host stays out of the debate and speaks last.
+    const host = ready.find((m) => m.host);
+    const debaters = ready.filter((m) => !m.host);
+    if (host && (run.conclude || (run.total > 1 && run.remaining === 1))) return host;
+    if (run.single && !run.conclude) {
       // Prefer a real AI. If it is unavailable, choosing it shows the reason.
       const real = (m) => !this.adapters.get(m.adapter)?.scripted;
-      return ready.find(real) ?? members.find(real) ?? ready[0] ?? null;
+      return debaters.find(real) ?? ready.find(real) ?? members.find(real) ?? ready[0] ?? null;
     }
     const last = this.store.contextMessages(roomId, 0).at(-1);
     if (last?.authorType === 'ai') {
-      const named = findMentions(last.text, ready).find((m) => m.id !== last.memberId);
+      const named = findMentions(last.text, debaters).find((m) => m.id !== last.memberId);
       if (named) return named;
     }
     // Otherwise take turns, carrying on from whoever spoke last.
     const lastId = run.lastSpeaker ?? last?.memberId ?? 0;
-    return ready.find((m) => m.id > lastId) ?? ready[0] ?? null;
+    const speakers = debaters.length ? debaters : ready;
+    return speakers.find((m) => m.id > lastId) ?? speakers[0] ?? null;
   }
 
   async #turn(roomId, run, member) {
     const s = this.#state(roomId);
     const adapter = this.adapters.get(member.adapter);
-    const live = { memberId: member.id, name: member.name, text: '', abort: new AbortController() };
+    const live = { memberId: member.id, name: member.name, text: '', phase: 'thinking', since: Date.now(), abort: new AbortController() };
     s.live = live;
+    if (run.partialId) { // the interrupted text is replaced by the new reply
+      this.store.deleteMessage(run.partialId);
+      this.emit({ type: 'removed', roomId, id: run.partialId });
+      run.partialId = null;
+    }
     this.#changed(roomId);
+    const isFinal = member.host || run.conclude || (!run.queue && run.total > 1 && run.remaining === 1);
     try {
       if (!adapter) throw new AdapterError('offline', '未知的 AI 类型');
-      await this.#compress(roomId, live.abort.signal);
+      await this.#compress(roomId, live);
       const room = this.store.room(roomId);
       if (!room) return 'aborted';
       const request = buildRequest({
         room, member,
         members: this.store.members(roomId),
         recent: this.store.contextMessages(roomId, room.summaryUpto),
-        isFinal: !run.queue && run.total > 1 && run.remaining === 1,
+        isFinal,
       });
       const reply = await adapter.generate({
         ...request, model: member.model, signal: live.abort.signal,
@@ -192,15 +221,15 @@ export class Engine {
       });
       if (!reply.text) throw new AdapterError('failed', '没有返回内容');
       s.live = null;
-      this.#post(roomId, { authorType: 'ai', authorName: member.name, memberId: member.id, ...reply });
+      this.#post(roomId, { authorType: 'ai', authorName: member.name, memberId: member.id, kind: isFinal ? 'conclusion' : '', ...reply });
       return 'done';
     } catch (e) {
       s.live = null;
       if (live.text.trim()) {
-        this.#post(roomId, { authorType: 'ai', authorName: member.name, memberId: member.id, text: live.text, status: 'interrupted' });
+        run.partialId = this.#post(roomId, { authorType: 'ai', authorName: member.name, memberId: member.id, text: live.text, status: 'interrupted' });
       }
       if (e.code === 'aborted') return 'aborted';
-      this.#post(roomId, { authorType: 'system', authorName: '系统', text: `${member.name} 无法回复：${e.message}` });
+      this.#post(roomId, { authorType: 'system', authorName: '系统', kind: 'error', memberId: member.id, text: `${member.name} 无法回复：${e.message}` });
       return 'error';
     } finally {
       s.live = null;
@@ -210,11 +239,13 @@ export class Engine {
   }
 
   /** Folds older messages into the room summary once there are enough of them. */
-  async #compress(roomId, signal) {
+  async #compress(roomId, live) {
     const room = this.store.room(roomId);
     if (!room) return;
     const messages = this.store.contextMessages(roomId, room.summaryUpto);
     if (!needsSummary(messages)) return;
+    live.phase = 'summarizing';
+    this.#changed(roomId);
     const old = messages.slice(0, -KEEP_RECENT);
 
     let writer = null;
@@ -225,7 +256,7 @@ export class Engine {
     let summary;
     if (writer) {
       try {
-        summary = (await writer.generate({ ...summaryRequest(room.summary, old), model: writer.summaryModel, signal })).text;
+        summary = (await writer.generate({ ...summaryRequest(room.summary, old), model: writer.summaryModel, signal: live.abort.signal })).text;
       } catch (e) {
         if (e.code === 'aborted') throw e;
         return; // try again next turn; nothing is lost
@@ -233,6 +264,7 @@ export class Engine {
     }
     summary ||= plainSummary(room.summary, old);
     this.store.setSummary(roomId, summary, old.at(-1).id);
+    live.phase = 'thinking';
     this.emit({ type: 'summary', roomId, summary });
   }
 }

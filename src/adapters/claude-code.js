@@ -66,7 +66,7 @@ export function createClaudeCode({ cwd, exe, exeArgs = [] }) {
         try { s = JSON.parse(out); } catch { return resolve({ state: 'offline', detail: '无法读取 Claude Code 登录状态' }); }
         if (!s.loggedIn) return resolve({ state: 'offline', detail: '尚未登录 Claude', needsLogin: true });
         if (s.authMethod !== 'claude.ai') return resolve({ state: 'offline', detail: '当前不是 Claude 订阅登录，为避免 API 计费已停用', needsLogin: true });
-        resolve({ state: 'online', detail: `Claude ${s.subscriptionType ?? ''} 订阅`.replace('  ', ' ') });
+        resolve({ state: 'online', detail: `Claude ${(s.subscriptionType ?? '').replace(/^./, (c) => c.toUpperCase())} 订阅`.replace('  ', ' ') });
       });
     });
   }
@@ -83,7 +83,7 @@ export function createClaudeCode({ cwd, exe, exeArgs = [] }) {
   return {
     id: 'claude-code',
     label: 'Claude（订阅）',
-    models: [{ id: 'sonnet', label: 'Sonnet' }, { id: 'haiku', label: 'Haiku（更省额度）' }, { id: 'opus', label: 'Opus（更耗额度）' }],
+    models: [{ id: 'sonnet', label: 'Claude Sonnet' }, { id: 'haiku', label: 'Claude Haiku（省额度）' }, { id: 'opus', label: 'Claude Opus（耗额度）' }],
     summaryModel: 'haiku',
 
     async status(force = false) {

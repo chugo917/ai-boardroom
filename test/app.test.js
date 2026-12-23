@@ -51,6 +51,7 @@ test('auto mode alternates and stops at 3 turns; the last one concludes', async 
   await t.engine.idle(t.room.id);
   assert.deepEqual(t.said(), ['甲', '乙', '甲']);
   assert.match(t.calls[2].prompt, /结论/);
+  assert.equal(t.store.messages(t.room.id).at(-1).kind, 'conclusion');
   assert.doesNotMatch(t.calls[1].prompt, /结论/);
   assert.equal(t.engine.snapshot(t.room.id).run, null);
 });
@@ -68,6 +69,35 @@ test('manual mode: one real AI answers, or the named one', async () => {
   assert.deepEqual(t.said(), ['乙', '丙']);
 });
 
+test('the host stays out of the debate and concludes', async () => {
+  const t = setup({ names: ['甲', '主持', '乙'] });
+  t.store.updateMember(t.members[1].id, { host: true });
+  t.store.updateRoom(t.room.id, { maxTurns: 4 });
+  t.engine.userMessage(t.room.id, '讨论');
+  await t.engine.idle(t.room.id);
+  assert.deepEqual(t.said(), ['甲', '乙', '甲', '主持']);
+  t.engine.conclude(t.room.id);
+  await t.engine.idle(t.room.id);
+  assert.equal(t.said().at(-1), '主持');
+  t.store.updateRoom(t.room.id, { mode: 'manual' });
+  t.engine.userMessage(t.room.id, '再问一句');
+  await t.engine.idle(t.room.id);
+  assert.equal(t.said().at(-1), '甲');
+});
+
+test('databases from the first version are upgraded', () => {
+  const file = path.join(mkdtempSync(path.join(tmpdir(), 'boardroom-')), 'old.db');
+  const old = new Store(file);
+  const room = old.createRoom('旧');
+  old.addMember(room.id, { name: '甲', adapter: 'fake' });
+  old.db.exec('ALTER TABLE rooms DROP COLUMN auto_name; ALTER TABLE members DROP COLUMN host; ALTER TABLE messages DROP COLUMN kind');
+  old.close();
+  const store = new Store(file);
+  assert.equal(store.members(room.id)[0].host, false);
+  assert.equal(store.addMessage(room.id, { authorType: 'user', authorName: '用户', text: 'x' }).kind, '');
+  store.close();
+});
+
 test('an AI can hand over to another AI with @', async () => {
   const t = setup({ names: ['甲', '乙', '丙'], behave: (_, n) => (n === 1 ? '@丙 你怎么看' : undefined) });
   t.engine.userMessage(t.room.id, '开始');
@@ -82,11 +112,11 @@ test('pause stops the reply, resume takes the turn again', async () => {
   assert.equal(t.engine.snapshot(t.room.id).live.phase, 'replying');
   t.engine.pause(t.room.id);
   await t.engine.idle(t.room.id);
-  assert.deepEqual(t.engine.snapshot(t.room.id).run, { paused: true, remaining: 3, total: 3 });
+  assert.deepEqual(t.engine.snapshot(t.room.id).run, { paused: true, remaining: 3, total: 3, spoken: [] });
   t.engine.resume(t.room.id);
   await t.engine.idle(t.room.id);
   const ai = t.store.messages(t.room.id).filter((m) => m.authorType === 'ai');
-  assert.deepEqual(ai.map((m) => m.status), ['interrupted', 'done', 'done', 'done']);
+  assert.deepEqual(ai.map((m) => m.status), ['done', 'done', 'done']);
   assert.doesNotMatch(t.calls[1].prompt, /说到一半/);
 });
 
@@ -182,7 +212,7 @@ test('claude: abort ends the process', async () => {
 test('http: full flow, validation and foreign origins', async (t) => {
   const store = new Store(':memory:');
   const sim = createSimulated({ thinkMs: 0, charMs: 0 });
-  const { server, engine } = createApp({ store, adapters: new Map([['simulated', sim]]) });
+  const { server, engine } = createApp({ store, adapters: new Map([['simulated', sim], ['claude-code', fakeClaude('offline', '', { loggedIn: false })]]) });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   t.after(() => { server.close(); server.closeAllConnections(); });
   const { port } = server.address();
@@ -192,6 +222,14 @@ test('http: full flow, validation and foreign origins', async (t) => {
 
   const room = await (await call('POST', '/rooms', { name: '房间' })).json();
   assert.equal(room.maxTurns, 3);
+  const members = await (await call('GET', `/rooms/${room.id}`)).json();
+  assert.deepEqual(members.members.map((m) => m.host), [false, false, true]);
+  await call('POST', `/rooms/${room.id}/members`, { name: '模拟评审', adapter: 'simulated' });
+  const unnamed = await (await call('POST', '/rooms', { team: 'solo' })).json();
+  engine.userMessage(unnamed.id, '@Claude 帮我想个名字\n第二行');
+  await engine.idle(unnamed.id);
+  assert.equal(store.room(unnamed.id).name, '帮我想个名字');
+  store.deleteRoom(unnamed.id);
   await call('POST', `/rooms/${room.id}/messages`, { text: '@模拟评审 你好' });
   await engine.idle(room.id);
   const data = await (await call('GET', `/rooms/${room.id}`)).json();

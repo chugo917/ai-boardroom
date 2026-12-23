@@ -1,5 +1,20 @@
+import { markdown } from './markdown.js';
+
 const $ = (id) => document.getElementById(id);
-const S = { rooms: [], adapters: [], room: null, members: [], messages: [], run: null, live: null, more: false };
+const S = {
+  rooms: [], adapters: [], teams: [],
+  room: null, members: [], messages: [], run: null, live: null, more: false,
+  busy: new Map(), // roomId -> who is speaking there
+  unread: new Set(),
+};
+const PAGE = 100;
+const EXAMPLES = [
+  '我想用业余时间做一个副业，每周只有 10 小时，应该从什么开始？',
+  '小团队做内部工具，应该自己开发，还是买现成的软件？',
+  '帮我评审这个计划，找出最大的风险：',
+];
+
+// ---- Helpers ----
 
 async function api(method, url, body) {
   const res = await fetch(`/api${url}`, method === 'GET' ? {} : {
@@ -9,6 +24,7 @@ async function api(method, url, body) {
   if (!res.ok) throw new Error(data.error);
   return data;
 }
+const roomApi = (action, body) => api('POST', `/rooms/${S.room.id}/${action}`, body);
 
 let toastTimer;
 function toast(message) {
@@ -18,83 +34,218 @@ function toast(message) {
   toastTimer = setTimeout(() => { $('toast').hidden = true; }, 5000);
 }
 const attempt = (fn) => async (...args) => {
-  try { return await fn(...args); } catch (e) { toast(e instanceof TypeError ? '连接不上 AI Boardroom，请确认程序还在运行' : e.message); }
+  try { return await fn(...args); } catch (e) {
+    console.error(e);
+    toast(e instanceof TypeError ? '连接不上 AI Boardroom，请确认程序还在运行' : e.message);
+  }
 };
 
 function el(tag, props = {}, ...children) {
   const n = Object.assign(document.createElement(tag), props);
-  n.append(...children.filter((c) => c != null));
+  n.append(...children.filter((c) => c != null && c !== false));
   return n;
 }
-
-/** A small, safe subset of Markdown: code, bold and headings. */
-function rich(text) {
-  const out = document.createDocumentFragment();
-  text.split(/```/).forEach((part, i) => {
-    if (i % 2) {
-      out.append(el('pre', {}, el('code', { textContent: part.replace(/^[\w+-]*\n/, '').replace(/\n$/, '') })));
-      return;
-    }
-    const plain = part.replace(/^#{1,6}\s+(.+)$/gm, '**$1**');
-    for (const bit of plain.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/)) {
-      if (/^`[^`]+`$/.test(bit)) out.append(el('code', { textContent: bit.slice(1, -1) }));
-      else if (/^\*\*[^*]+\*\*$/.test(bit)) out.append(el('b', { textContent: bit.slice(2, -2) }));
-      else if (bit) out.append(bit);
-    }
-  });
-  return out;
+function icon(name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+  use.setAttribute('href', `#i-${name}`);
+  svg.append(use);
+  return svg;
 }
 
-// ---- Rendering ----
+const COLORS = ['#2f7fd1', '#c4512d', '#2c8a57', '#8a56c2', '#b0457f', '#a06a10', '#1f8493', '#5b6fd0'];
+function colorOf(name) {
+  const i = S.members.findIndex((m) => m.name === name); // members of a room never share a colour until they run out
+  if (i >= 0) return COLORS[i % COLORS.length];
+  return COLORS[[...name].reduce((h, c) => (h * 31 + c.codePointAt(0)) >>> 0, 7) % COLORS.length];
+}
+function avatar(name, { small = false, state, color = colorOf(name) } = {}) {
+  const a = el('span', { className: `avatar${small ? ' small' : ''}`, textContent: [...name][0]?.toUpperCase() ?? '?' }, state && el('i', { className: state }));
+  a.style.background = color;
+  a.setAttribute('aria-hidden', 'true');
+  return a;
+}
 
 const clock = (ms) => new Date(ms).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
-const adapterOf = (m) => S.adapters.find((a) => a.id === m.adapter);
+function dayName(ms) {
+  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(ms).setHours(0, 0, 0, 0)) / 86400000);
+  return days === 0 ? '今天' : days === 1 ? '昨天' : new Date(ms).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' });
+}
+const adapterOf = (m) => S.adapters.find((a) => a.id === m?.adapter);
+const modelOf = (m) => adapterOf(m)?.models.find((x) => x.id === m.model)?.label.replace(/（.*/, '') ?? '';
+const memberById = (id) => S.members.find((m) => m.id === id);
+const names = () => [...S.members.map((m) => m.name), '所有人'];
+const VERB = { thinking: '正在思考', replying: '正在回复', summarizing: '正在整理前文' };
+const phase = () => (S.live?.text ? 'replying' : S.live?.phase);
+
+// ---- Rooms ----
 
 function renderRooms() {
   $('room-list').replaceChildren(...S.rooms.map((r) => {
-    const b = el('button', { onclick: () => openRoom(r.id) }, el('strong', { textContent: r.name }), el('span', { textContent: r.preview }));
+    const busy = S.busy.get(r.id);
+    const b = el('button', { onclick: attempt(() => openRoom(r.id)) },
+      avatar(r.name, { color: COLORS[r.id % COLORS.length] }),
+      el('strong', { textContent: r.name }),
+      el('time', { textContent: dayName(r.updatedAt) === '今天' ? clock(r.updatedAt) : dayName(r.updatedAt) }),
+      el('span', { className: `preview${busy ? ' busy' : ''}`, textContent: busy ? `${busy} 正在发言…` : r.preview || '还没有消息' }),
+      S.unread.has(r.id) && el('span', { className: 'unread', title: '有新消息' }));
     b.setAttribute('aria-current', r.id === S.room?.id);
     return el('li', {}, b);
   }));
 }
 
-function messageNode(m) {
-  if (m.authorType === 'system') return el('li', { className: 'system', textContent: m.text });
-  const time = el('time', { textContent: clock(m.createdAt) });
-  if (m.tokensIn) time.title = `输入 ${m.tokensIn} / 输出 ${m.tokensOut} tokens`;
-  return el('li', { className: `${m.authorType} ${m.status}` },
-    el('div', { className: 'meta' }, el('b', { textContent: m.authorType === 'user' ? '你' : m.authorName }), time,
-      m.status === 'interrupted' ? el('span', { textContent: '已中断' }) : null),
-    el('div', { className: 'bubble' }, rich(m.text)));
+// ---- Messages ----
+
+function copyButton(text) {
+  const b = el('button', { title: '复制', onclick: attempt(async () => {
+    await navigator.clipboard.writeText(text);
+    b.replaceChildren(icon('check'));
+    setTimeout(() => b.replaceChildren(icon('copy')), 1500);
+  }) }, icon('copy'));
+  b.setAttribute('aria-label', '复制');
+  return b;
 }
 
-const atBottom = () => { const s = $('scroller'); return s.scrollHeight - s.scrollTop - s.clientHeight < 80; };
-const toBottom = () => { $('scroller').scrollTop = $('scroller').scrollHeight; };
+const sameGroup = (a, b) => a && a.authorType === b.authorType && a.authorName === b.authorName
+  && !a.kind && !b.kind && b.createdAt - a.createdAt < 5 * 60_000 && dayName(a.createdAt) === dayName(b.createdAt);
+
+function messageNode(m, previous) {
+  if (m.authorType === 'system') {
+    const who = m.kind === 'error' && memberById(m.memberId);
+    return el('li', { className: 'note' }, el('span', {}, m.text,
+      who && el('button', { className: 'link', textContent: '重试', onclick: attempt(() => api('POST', `/members/${who.id}/speak`)) })));
+  }
+  const user = m.authorType === 'user';
+  const first = !sameGroup(previous, m);
+  const author = memberById(m.memberId);
+  const name = el('b', { textContent: m.authorName });
+  name.style.color = `color-mix(in oklab, ${colorOf(m.authorName)} 78%, var(--text))`;
+  const li = el('li', { className: [m.authorType, first && 'first', m.status, m.kind].filter(Boolean).join(' ') },
+    !user && avatar(m.authorName),
+    el('div', { className: 'content' },
+      !user && first && el('div', { className: 'who' }, name, author && modelOf(author), m.kind === 'conclusion' && el('span', { className: 'tag', textContent: '结论' })),
+      el('div', { className: 'bubble' }, markdown(m.text, names())),
+      el('div', { className: 'stamp' }, m.status === 'sending' ? '正在发送' : clock(m.createdAt), m.status === 'interrupted' && '已中断',
+        !user && copyButton(m.text))));
+  if (m.tokensIn) li.querySelector('.stamp').title = `输入 ${m.tokensIn}，输出 ${m.tokensOut} tokens`;
+  return li;
+}
+
+const scroller = $('scroller');
+const atBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 90;
+const toBottom = () => { scroller.scrollTop = scroller.scrollHeight; };
+/** Runs `change` and stays at the newest message if the reader was there. */
+function following(change, force = false) {
+  const stick = force || atBottom();
+  change();
+  if (stick) toBottom();
+  $('jump').hidden = atBottom();
+}
+let stuck = true;
+scroller.addEventListener('scroll', () => { stuck = atBottom(); $('jump').hidden = stuck; });
+// The bars below the chat change height; keep the newest message in view.
+new ResizeObserver(() => { if (stuck) toBottom(); }).observe(scroller);
+$('jump').onclick = toBottom;
 
 function renderMessages() {
   $('older').hidden = !S.more;
-  $('messages').replaceChildren(...S.messages.map(messageNode));
-  if (!S.messages.length) $('messages').append(el('li', { className: 'empty', textContent: '还没有消息。写下你想讨论的问题，用 @ 点名成员回答，或点右上角开始讨论。' }));
+  const nodes = [];
+  S.messages.forEach((m, i) => {
+    const previous = S.messages[i - 1];
+    if (!previous || dayName(previous.createdAt) !== dayName(m.createdAt)) nodes.push(el('li', { className: 'day', textContent: dayName(m.createdAt) }));
+    nodes.push(messageNode(m, previous));
+  });
+  $('messages').replaceChildren(...nodes);
+  renderEmpty();
   renderLive();
 }
 
-function renderLive() {
-  let node = $('live');
-  if (!S.live) return node?.remove();
-  if (!node) {
-    node = el('li', { id: 'live', className: 'ai' }, el('div', { className: 'meta' }, el('b')), el('div', { className: 'bubble' }));
-    $('messages').append(node);
-  }
-  node.querySelector('b').textContent = S.live.name;
-  const bubble = node.querySelector('.bubble');
-  if (S.live.text) bubble.replaceChildren(rich(S.live.text));
-  else bubble.replaceChildren(el('span', { className: 'thinking', textContent: '正在思考…' }));
+function renderEmpty() {
+  const empty = !S.messages.length && !S.live;
+  $('empty').hidden = !empty;
+  if (!empty) return;
+  const active = S.members.filter((m) => m.enabled);
+  $('empty').replaceChildren(
+    el('h3', { textContent: active.length > 1 ? '把问题交给他们讨论' : active.length ? `和 ${active[0].name} 聊聊` : '先在右侧添加一位 AI 成员' }),
+    el('div', { className: 'cast' }, ...active.map((m) => el('div', {}, avatar(m.name),
+      el('div', {}, el('b', { textContent: m.name }), el('p', { textContent: (m.persona || modelOf(m)).split('。')[0] }))))),
+    el('p', { className: 'muted', textContent: '可以从这些问题开始' }),
+    el('div', { className: 'ideas' }, ...EXAMPLES.map((t) => el('button', { textContent: t, onclick: () => { input.value = t; input.focus(); composed(); } }))));
 }
 
+let liveFrame = 0;
+function renderLive() {
+  cancelAnimationFrame(liveFrame);
+  liveFrame = 0;
+  let node = $('live');
+  if (!S.live) return node?.remove();
+  if (node?.dataset.member !== String(S.live.memberId)) {
+    node?.remove();
+    node = messageNode({ authorType: 'ai', authorName: S.live.name, memberId: S.live.memberId, text: '', createdAt: Date.now() });
+    node.id = 'live';
+    node.dataset.member = S.live.memberId;
+    node.querySelector('.stamp').remove();
+    $('messages').append(node);
+    renderEmpty();
+  }
+  const bubble = node.querySelector('.bubble');
+  if (S.live.text) return bubble.replaceChildren(markdown(S.live.text, names()));
+  if (!bubble.querySelector('.dots')) bubble.replaceChildren(el('span', { className: 'thinking' }, el('span', { className: 'dots' }, el('i'), el('i'), el('i')), el('span', { className: 'elapsed' })));
+  const seconds = Math.floor((Date.now() - S.live.since) / 1000);
+  bubble.querySelector('.elapsed').textContent = `${VERB[phase()]}${seconds > 2 ? ` ${seconds} 秒` : ''}`;
+}
+setInterval(() => { if (S.live && !S.live.text) renderLive(); }, 1000);
+
+// ---- Header, progress and next steps ----
+
+function renderHeader() {
+  $('room-name').textContent = S.room.name;
+  document.title = `${S.live ? '● ' : ''}${S.room.name} · AI Boardroom`;
+  const active = S.members.filter((m) => m.enabled).map((m) => m.name);
+  $('room-sub').textContent = S.live ? `${S.live.name} ${VERB[phase()]}…` : active.join('、') || '还没有 AI 成员';
+}
+
+function step(member, state) {
+  return el('span', { className: `step ${state}` }, member ? avatar(member.name, { small: true }) : el('span', { className: 'blank' }),
+    member && el('span', { textContent: member.name }), state === 'done' && icon('check'));
+}
+
+function renderTrack() {
+  const { run, live, members } = S;
+  const act = (label, action, className = '') => el('button', { type: 'button', textContent: label, className, onclick: attempt(() => roomApi(action)) });
+  const parts = [];
+  if (run && (run.total > 1 || run.paused || live)) {
+    if (run.total > 1) {
+      const host = members.find((m) => m.host && m.enabled);
+      parts.push(...run.spoken.map((id) => step(memberById(id), 'done')));
+      const left = run.remaining - (live ? 1 : 0);
+      if (live) parts.push(step(memberById(live.memberId), 'now'));
+      for (let i = 0; i < Math.min(left, 6); i++) parts.push(step(i === left - 1 && live?.memberId !== host?.id ? host : null, 'next'));
+    }
+    parts.push(el('span', { className: 'grow' }));
+    if (run.paused) parts.push(el('span', { className: 'muted', textContent: '已暂停' }), act('继续', 'resume', 'primary'), act('结束', 'stop'));
+    else parts.push(act('暂停', 'pause'));
+  } else if (!run) {
+    const last = S.messages.findLast((m) => m.authorType !== 'system');
+    const active = members.filter((m) => m.enabled && adapterOf(m)?.status.state === 'online');
+    const host = active.find((m) => m.host);
+    const other = active.find((m) => !m.host && m.id !== last?.memberId);
+    if (last && active.length > 1) {
+      if (last.authorType === 'ai' && other && !last.kind) parts.push(el('button', { type: 'button', textContent: `让${other.name}回应`, onclick: attempt(() => api('POST', `/members/${other.id}/speak`)) }));
+      parts.push(act(last.kind === 'conclusion' ? '再讨论一轮' : '开始讨论', 'discuss'));
+      if (host && last.kind !== 'conclusion' && S.messages.filter((m) => m.authorType === 'ai').length > 1) parts.push(act('现在下结论', 'conclude'));
+    }
+  }
+  $('track').replaceChildren(...parts);
+  $('track').hidden = !parts.length;
+}
+
+// ---- Side panel ----
+
 function memberState(m) {
-  const st = adapterOf(m)?.status ?? { state: 'offline', detail: '' };
-  if (S.live?.memberId === m.id) return S.live.text ? { state: 'replying', label: '正在回复' } : { state: 'thinking', label: '正在思考' };
-  if (!m.enabled) return { state: 'offline', label: '已停用' };
+  if (S.live?.memberId === m.id) return { state: phase(), label: VERB[phase()] };
+  if (!m.enabled) return { state: 'offline', label: '不参加' };
+  const st = adapterOf(m)?.status ?? { state: 'offline' };
   if (st.state === 'limited') return { state: 'limited', label: `额度受限，${clock(st.resetsAt)} 恢复` };
   if (st.state === 'online') return { state: 'online', label: '在线' };
   return { state: 'offline', label: st.detail || '离线' };
@@ -103,69 +254,47 @@ function memberState(m) {
 function renderMembers() {
   $('member-list').replaceChildren(...S.members.map((m) => {
     const st = memberState(m);
-    const a = adapterOf(m);
-    const model = a?.models.find((x) => x.id === m.model)?.label;
     return el('li', { className: m.enabled ? '' : 'off' },
-      el('span', { className: `dot ${st.state}` }),
-      el('button', { className: 'name', textContent: m.name, title: '编辑成员', onclick: () => editMember(m) }),
-      m.enabled
-        ? el('button', { className: 'say', textContent: '发言', title: `让 ${m.name} 现在发言`, disabled: st.state !== 'online', onclick: attempt(() => api('POST', `/members/${m.id}/speak`)) })
-        : el('button', { className: 'say', textContent: '启用', onclick: attempt(() => api('PATCH', `/members/${m.id}`, { enabled: true })) }),
-      el('small', { className: st.state, textContent: [st.label, model].filter(Boolean).join(' · ') }));
+      el('button', { className: 'open', title: '编辑成员', onclick: () => editMember(m) }, avatar(m.name, { state: st.state }),
+        el('span', {}, el('b', { textContent: m.name }), el('small', { className: st.state, textContent: [st.label, st.state === 'online' && modelOf(m)].filter(Boolean).join(' · ') }))),
+      m.enabled && el('button', { className: 'say', textContent: '发言', title: `让${m.name}现在发言`, disabled: st.state !== 'online', onclick: attempt(() => api('POST', `/members/${m.id}/speak`)) }));
   }));
 }
 
 function renderUsage() {
-  const a = S.adapters.find((x) => x.id === 'claude-code');
-  const box = $('usage');
-  if (!a) return box.replaceChildren();
-  const st = a.status;
-  const bar = (label, v) => v == null ? null : el('label', {}, label, el('span', { textContent: `已用 ${Math.round(v * 100)}%` }), el('progress', { max: 1, value: v }));
-  const u = st.usage;
-  box.replaceChildren(...[
-    el('p', { className: 'muted', textContent: st.state === 'limited' ? `${st.detail}，${new Date(st.resetsAt).toLocaleString('zh-CN')} 恢复` : st.detail }),
-    u ? bar('5 小时', u.fiveHour) : null,
-    u ? bar('每周', u.sevenDay) : null,
-    !u && st.state === 'online' ? el('p', { className: 'muted', textContent: 'Claude 发言后会显示用量。' }) : null,
-    st.needsLogin ? el('button', { textContent: '登录 Claude', onclick: login }) : null,
+  const st = S.adapters.find((x) => x.id === 'claude-code')?.status;
+  if (!st) return;
+  const bar = (label, v) => {
+    if (v == null) return null;
+    const fill = el('i');
+    fill.style.width = `${Math.min(100, v * 100)}%`;
+    return el('label', {}, label, el('span', { textContent: `已用 ${Math.round(v * 100)}%` }), el('span', { className: `meter${v > 0.8 ? ' high' : ''}` }, fill));
+  };
+  $('usage').replaceChildren(...[
+    el('p', { className: 'muted', textContent: st.state === 'limited' ? `额度已用完，${new Date(st.resetsAt).toLocaleString('zh-CN')} 恢复` : st.detail }),
+    bar('5 小时', st.usage?.fiveHour), bar('每周', st.usage?.sevenDay),
+    !st.usage && st.state === 'online' && el('p', { className: 'muted', textContent: 'Claude 发言后会显示用量。和你平时用 Claude 共用同一份额度。' }),
+    st.needsLogin && el('button', { className: 'primary', textContent: '登录 Claude', onclick: login }),
   ].filter(Boolean));
 }
-
 const login = attempt(async (event) => {
-  const b = event.target;
-  b.disabled = true;
-  b.textContent = '请在浏览器中完成登录…';
+  event.target.disabled = true;
+  event.target.textContent = '请在浏览器中完成登录…';
   try { await api('POST', '/adapters/claude-code/login'); } finally { await loadAdapters(); }
 });
-
-function renderHeader() {
-  $('room-name').textContent = S.room.name;
-  document.title = `${S.room.name} · AI Boardroom`;
-  const { run, live } = S;
-  const b = $('run-button');
-  const act = (label, action, primary) => {
-    b.textContent = label;
-    b.className = primary ? 'primary' : '';
-    b.onclick = attempt(() => api('POST', `/rooms/${S.room.id}/${action}`));
-  };
-  if (run?.paused) act('继续讨论', 'resume', true);
-  else if (run) act('暂停讨论', 'pause');
-  else act('开始讨论', 'discuss', true);
-  $('run-status').textContent = run?.paused ? `已暂停，还剩 ${run.remaining} 次发言`
-    : live ? `${live.name} ${live.text ? '正在回复' : '正在思考'}${run ? `（${run.total - run.remaining + 1}/${run.total}）` : ''}`
-    : run ? '讨论进行中' : `${S.members.filter((m) => m.enabled).length} 位 AI 成员`;
-}
 
 function renderSettings() {
   const auto = S.room.mode === 'auto';
   document.querySelector(`#mode input[value=${S.room.mode}]`).checked = true;
-  $('mode-help').textContent = auto ? '你发消息后，AI 成员会自动轮流讨论。' : '你发消息后，由一位 AI 回答。用 @ 可以指定谁来答，点“开始讨论”让大家轮流说。';
-  $('hint').textContent = auto ? `Enter 发送，Shift+Enter 换行。发送后最多有 ${S.room.maxTurns} 次 AI 发言。` : 'Enter 发送，Shift+Enter 换行。发送后由一位 AI 回答，也可以用 @ 指定成员。';
-  if (document.activeElement !== $('max-turns')) $('max-turns').value = S.room.maxTurns;
-  $('summary-text').textContent = S.room.summary || '讨论变长后，较早的内容会压缩成摘要显示在这里。';
+  $('turns').textContent = S.room.maxTurns;
+  $('turns-less').disabled = S.room.maxTurns <= 1;
+  $('turns-more').disabled = S.room.maxTurns >= 20;
+  $('hint').textContent = auto ? `自动模式：发送后大家会讨论，最多 ${S.room.maxTurns} 次发言` : '手动模式：发送后由一位 AI 回答';
+  $('summary-text').replaceChildren(S.room.summary ? markdown(S.room.summary) : '讨论变长后，较早的内容会压缩成摘要，之后只发送摘要和最近的消息，节省额度。');
 }
 
-function renderAll() { renderRooms(); renderHeader(); renderMessages(); renderMembers(); renderSettings(); renderUsage(); }
+function renderStatus() { renderHeader(); renderTrack(); renderMembers(); }
+function renderAll() { renderRooms(); renderMessages(); renderStatus(); renderSettings(); renderUsage(); }
 
 // ---- Loading ----
 
@@ -174,20 +303,23 @@ async function openRoom(id, { keepScroll = false } = {}) {
   const ticket = ++opening;
   const data = await api('GET', `/rooms/${id}`);
   if (ticket !== opening) return; // another room was opened meanwhile
-  const stick = !keepScroll || atBottom();
-  const changed = S.room?.id !== id;
-  Object.assign(S, data, { more: data.messages.length === 100 });
-  if (changed) { $('input').value = ''; $('rooms').classList.remove('open'); }
+  if (S.room?.id !== id) {
+    drafts.set(S.room?.id, input.value);
+    input.value = drafts.get(id) ?? '';
+    composed();
+    $('rooms').classList.remove('open');
+  }
+  Object.assign(S, data, { more: data.messages.length === PAGE });
+  S.unread.delete(id);
   localStorage.setItem('room', id);
-  renderAll();
-  if (stick) toBottom();
+  following(renderAll, !keepScroll);
 }
 
 async function loadRooms() {
   S.rooms = await api('GET', '/rooms');
-  if (!S.rooms.length) { await api('POST', '/rooms', { name: '第一个聊天室' }); S.rooms = await api('GET', '/rooms'); }
+  if (!S.rooms.length) { await api('POST', '/rooms', {}); S.rooms = await api('GET', '/rooms'); }
   const current = S.rooms.find((r) => r.id === S.room?.id);
-  if (S.room && current) {
+  if (current) {
     S.room = current;
     renderRooms(); renderHeader(); renderSettings();
   } else {
@@ -198,7 +330,7 @@ async function loadRooms() {
 
 async function loadAdapters(force = false) {
   S.adapters = await api('GET', `/adapters${force ? '?force' : ''}`);
-  renderMembers(); renderUsage();
+  renderMembers(); renderTrack(); renderUsage();
 }
 
 const handlers = {
@@ -207,32 +339,38 @@ const handlers = {
   members: async (e) => {
     if (e.roomId !== S.room?.id) return;
     S.members = (await api('GET', `/rooms/${e.roomId}`)).members;
-    renderMembers(); renderHeader();
+    following(renderMessages);
+    renderStatus();
   },
-  message: (e) => {
-    if (e.roomId === S.room?.id) {
-      const stick = atBottom() || e.message.authorType === 'user';
-      S.messages.push(e.message);
-      if (e.message.authorType === 'ai') S.live = null;
-      renderMessages();
-      if (stick) toBottom();
+  message: ({ roomId, message }) => {
+    const r = S.rooms.find((x) => x.id === roomId);
+    if (r) Object.assign(r, { preview: `${message.authorName}：${message.text}`.replace(/[*`#>|]+/g, '').replace(/\s+/g, ' ').slice(0, 80), updatedAt: message.createdAt });
+    if (roomId !== S.room?.id) S.unread.add(roomId);
+    else {
+      if (message.authorType === 'user') S.messages = S.messages.filter((m) => m.status !== 'sending');
+      if (message.authorType === 'ai') S.live = null;
+      S.messages.push(message);
+      following(renderMessages, message.authorType === 'user');
+      renderTrack();
     }
-    const r = S.rooms.find((x) => x.id === e.roomId);
-    if (r) { r.preview = `${e.message.authorName}：${e.message.text}`.slice(0, 80); renderRooms(); }
+    renderRooms();
+  },
+  removed: ({ roomId, id }) => {
+    if (roomId !== S.room?.id) return;
+    S.messages = S.messages.filter((m) => m.id !== id);
+    following(renderMessages);
   },
   run: (e) => {
+    if (e.live) S.busy.set(e.roomId, e.live.name); else S.busy.delete(e.roomId);
+    renderRooms();
     if (e.roomId !== S.room?.id) return;
-    const stick = atBottom();
     S.run = e.run; S.live = e.live;
-    renderHeader(); renderMembers(); renderLive();
-    if (stick) toBottom();
+    following(() => { renderLive(); renderStatus(); });
   },
   delta: (e) => {
     if (e.roomId !== S.room?.id || !S.live) return;
-    const stick = atBottom();
     S.live.text += e.text;
-    renderLive();
-    if (stick) toBottom();
+    liveFrame ||= requestAnimationFrame(() => following(renderLive));
   },
   summary: (e) => { if (e.roomId === S.room?.id) { S.room.summary = e.summary; renderSettings(); } },
 };
@@ -241,7 +379,7 @@ function connect() {
   const events = new EventSource('/api/events');
   let lost = false;
   events.onmessage = (m) => { const e = JSON.parse(m.data); attempt(handlers[e.type])(e); };
-  events.onerror = () => { lost = true; $('run-status').textContent = '连接已断开，正在重连…'; };
+  events.onerror = () => { lost = true; $('room-sub').textContent = '连接已断开，正在重连…'; };
   events.onopen = attempt(async () => {
     if (!lost) return;
     lost = false;
@@ -254,21 +392,25 @@ function connect() {
 
 const input = $('input');
 const menu = $('mention-menu');
+const drafts = new Map();
 let choice = 0;
 
-function fit() { input.style.height = 'auto'; input.style.height = `${input.scrollHeight + 2}px`; }
-
-function mentionQuery() {
-  const m = input.value.slice(0, input.selectionStart).match(/@([^\s@]*)$/);
-  return m && m[1];
+function composed() {
+  input.style.height = 'auto';
+  input.style.height = `${input.scrollHeight}px`;
+  $('send').disabled = !input.value.trim();
 }
+const mentionQuery = () => input.value.slice(0, input.selectionStart).match(/@([^\s@]*)$/)?.[1];
+
 function updateMenu() {
   const q = mentionQuery();
-  const names = q == null ? [] : ['所有人', ...S.members.filter((m) => m.enabled).map((m) => m.name)].filter((n) => n.toLowerCase().includes(q.toLowerCase()) && n !== q);
-  choice = Math.min(choice, Math.max(0, names.length - 1));
-  menu.hidden = !names.length;
-  menu.replaceChildren(...names.map((n, i) => {
-    const li = el('li', { textContent: n, onmousedown: (e) => { e.preventDefault(); pick(n); } });
+  const active = S.members.filter((m) => m.enabled).map((m) => m.name);
+  const options = q == null ? [] : [...active, ...(active.length > 1 ? ['所有人'] : [])].filter((n) => n.toLowerCase().includes(q.toLowerCase()) && n !== q);
+  choice = Math.min(choice, Math.max(0, options.length - 1));
+  menu.hidden = !options.length;
+  menu.replaceChildren(...options.map((n, i) => {
+    const li = el('li', { onmousedown: (e) => { e.preventDefault(); pick(n); } }, avatar(n, { small: true }), n);
+    li.dataset.name = n;
     li.setAttribute('role', 'option');
     li.setAttribute('aria-selected', i === choice);
     return li;
@@ -276,42 +418,52 @@ function updateMenu() {
 }
 function pick(name) {
   const end = input.selectionStart;
-  const start = end - mentionQuery().length;
-  input.setRangeText(`${name} `, start, end, 'end');
+  input.setRangeText(`${name} `, end - mentionQuery().length, end, 'end');
   choice = 0;
-  updateMenu();
+  updateMenu(); composed();
 }
 
-input.addEventListener('input', () => { choice = 0; fit(); updateMenu(); });
+input.addEventListener('input', () => { choice = 0; composed(); updateMenu(); });
 input.addEventListener('blur', () => { menu.hidden = true; });
 input.addEventListener('keydown', (e) => {
   if (e.isComposing) return; // Enter confirms a Chinese input-method choice
   if (!menu.hidden) {
     const n = menu.children.length;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); choice = (choice + (e.key === 'ArrowDown' ? 1 : n - 1)) % n; return updateMenu(); }
-    if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); return pick(menu.children[choice].textContent); }
+    if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); return pick(menu.children[choice].dataset.name); }
     if (e.key === 'Escape') { menu.hidden = true; return; }
   }
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('composer').requestSubmit(); }
 });
 $('composer').addEventListener('submit', attempt(async (e) => {
   e.preventDefault();
-  const text = input.value;
-  if (!text.trim()) return;
-  input.value = ''; fit();
-  try { await api('POST', `/rooms/${S.room.id}/messages`, { text }); } catch (err) { input.value ||= text; fit(); throw err; }
+  const text = input.value.trim();
+  if (!text) return;
+  const roomId = S.room.id;
+  input.value = '';
+  composed();
+  S.messages.push({ authorType: 'user', authorName: '用户', text, status: 'sending', createdAt: Date.now() });
+  following(renderMessages, true);
+  try { await roomApi('messages', { text }); } catch (error) {
+    if (S.room.id === roomId) {
+      S.messages = S.messages.filter((m) => m.status !== 'sending');
+      renderMessages();
+      input.value ||= text;
+      composed();
+    }
+    throw error;
+  }
 }));
 
 $('older').onclick = attempt(async () => {
   const roomId = S.room.id;
   const older = await api('GET', `/rooms/${roomId}/messages?before=${S.messages[0].id}`);
   if (S.room.id !== roomId) return;
-  const s = $('scroller');
-  const fromBottom = s.scrollHeight - s.scrollTop;
-  S.more = older.length === 100;
+  const fromBottom = scroller.scrollHeight - scroller.scrollTop;
+  S.more = older.length === PAGE;
   S.messages.unshift(...older);
   renderMessages();
-  s.scrollTop = s.scrollHeight - fromBottom;
+  scroller.scrollTop = scroller.scrollHeight - fromBottom;
 });
 
 // ---- Dialogs and settings ----
@@ -320,10 +472,9 @@ for (const d of document.querySelectorAll('dialog')) d.querySelector('.cancel')?
 
 /** Opens a dialog; `save` runs on submit and its error is shown inside. */
 function openForm(dialog, save) {
-  const form = dialog.querySelector('form');
   const error = dialog.querySelector('.error');
   error.textContent = '';
-  form.onsubmit = async (e) => {
+  dialog.querySelector('form').onsubmit = async (e) => {
     e.preventDefault();
     try { await save(); dialog.close(); } catch (err) { error.textContent = err.message; }
   };
@@ -338,13 +489,18 @@ function confirmed(message, yes) {
   return new Promise((resolve) => d.addEventListener('close', () => resolve(d.returnValue === 'yes'), { once: true }));
 }
 
-function roomForm(title, name, save) {
-  $('room-dialog-title').textContent = title;
-  $('room-dialog-name').value = name;
-  openForm($('room-dialog'), () => save($('room-dialog-name').value));
-}
-$('new-room').onclick = () => roomForm('新建聊天室', '', async (name) => { await openRoom((await api('POST', '/rooms', { name })).id); });
-$('rename-room').onclick = () => roomForm('重命名聊天室', S.room.name, (name) => api('PATCH', `/rooms/${S.room.id}`, { name }));
+$('new-room').onclick = () => {
+  $('teams').replaceChildren(...S.teams.map((t) => el('button', { type: 'button', onclick: attempt(async () => {
+    $('new-dialog').close();
+    await openRoom((await api('POST', '/rooms', { team: t.id })).id);
+    input.focus();
+  }) }, el('b', { textContent: t.label }), el('span', { textContent: t.description }))));
+  $('new-dialog').showModal();
+};
+$('rename-room').onclick = () => {
+  $('room-dialog-name').value = S.room.name;
+  openForm($('room-dialog'), () => api('PATCH', `/rooms/${S.room.id}`, { name: $('room-dialog-name').value }));
+};
 $('delete-room').onclick = attempt(async () => {
   const { id, name } = S.room;
   if (await confirmed(`删除聊天室“${name}”和其中全部聊天记录？删除后无法恢复。`, '删除')) await api('DELETE', `/rooms/${id}`);
@@ -361,6 +517,9 @@ function editMember(m) {
   $('member-dialog-title').textContent = m ? '编辑成员' : '添加成员';
   $('member-name').value = m?.name ?? '';
   $('member-persona').value = m?.persona ?? '';
+  $('member-host').checked = !!m?.host;
+  $('member-enabled').checked = m?.enabled ?? true;
+  $('member-enabled-row').hidden = !m;
   $('member-adapter').replaceChildren(...S.adapters.map((a) => el('option', { value: a.id, textContent: a.label })));
   $('member-adapter').value = m?.adapter ?? 'claude-code';
   $('member-adapter').disabled = !!m;
@@ -371,24 +530,27 @@ function editMember(m) {
     if (await confirmed(`把“${m.name}”移出这个聊天室？它说过的话会保留。`, '移除')) await api('DELETE', `/members/${m.id}`);
   });
   openForm($('member-dialog'), () => {
-    const body = { name: $('member-name').value, model: $('member-model').value, persona: $('member-persona').value };
+    const body = { name: $('member-name').value, model: $('member-model').value, persona: $('member-persona').value, host: $('member-host').checked, enabled: $('member-enabled').checked };
     return m ? api('PATCH', `/members/${m.id}`, body) : api('POST', `/rooms/${S.room.id}/members`, { ...body, adapter: $('member-adapter').value });
   });
 }
 $('add-member').onclick = () => editMember(null);
 
-const saveRoom = attempt((patch) => api('PATCH', `/rooms/${S.room.id}`, patch));
+const saveRoom = attempt(async (patch) => { Object.assign(S.room, await api('PATCH', `/rooms/${S.room.id}`, patch)); renderSettings(); });
 $('mode').onchange = (e) => saveRoom({ mode: e.target.value });
-$('max-turns').onchange = async (e) => {
-  const saved = await saveRoom({ maxTurns: Number(e.target.value) });
-  e.target.value = (saved ?? S.room).maxTurns;
-};
+$('turns-less').onclick = () => saveRoom({ maxTurns: S.room.maxTurns - 1 });
+$('turns-more').onclick = () => saveRoom({ maxTurns: S.room.maxTurns + 1 });
 $('refresh').onclick = attempt(() => loadAdapters(true));
-$('toggle-side').onclick = () => $('side').classList.toggle('open');
+$('toggle-side').onclick = () => $('app').classList.toggle('no-side');
 $('toggle-rooms').onclick = () => $('rooms').classList.toggle('open');
+// On a narrow window the panel covers the chat, so it starts closed there.
+const narrow = matchMedia('(max-width: 1080px)');
+const fitSide = () => $('app').classList.toggle('no-side', narrow.matches);
+narrow.addEventListener('change', fitSide);
+fitSide();
 
 attempt(async () => {
-  S.adapters = await api('GET', '/adapters');
+  [S.adapters, S.teams] = await Promise.all([api('GET', '/adapters'), api('GET', '/teams')]);
   await loadRooms();
   connect();
   input.focus();

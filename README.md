@@ -1,6 +1,6 @@
 # AI Boardroom
 
-在本机运行的多 AI 群聊。双击 `start.cmd` 启动，浏览器会打开 http://127.0.0.1:4317/ 。关闭运行窗口即停止。
+在本机运行的多 AI 群聊。双击 `start.cmd` 启动，会打开应用窗口，地址是 http://127.0.0.1:4317/ 。关闭运行窗口即停止。
 
 ## 说明
 
@@ -17,6 +17,7 @@
 | `src/engine.js` | 谁发言、发言几次、暂停和继续 |
 | `src/context.js` | 组织发给 AI 的内容和摘要 |
 | `src/store.js` | SQLite 存储 |
+| `src/teams.js` | 新聊天室的现成阵容和角色说明 |
 | `src/adapters/` | 各种 AI 的接入，新模型加在这里 |
 | `public/` | 界面 |
 

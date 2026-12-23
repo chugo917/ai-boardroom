@@ -4,31 +4,45 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI Boardroom</title>
-<link rel="icon" href="data:,">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232b7de0'/%3E%3Cpath d='M7 9h12v8h-7l-3 3v-3H7zM21 13h4v8h-2v3l-3-3h-6v-2h7z' fill='%23fff'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+<svg hidden>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="i-panel" viewBox="0 0 24 24"><path d="M4 5h16v14H4zM15 5v14"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><path d="M9 9h10v11H9zM15 9V4H5v11h4"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+</svg>
+
 <div id="app">
   <nav id="rooms" aria-label="聊天室">
-    <header><h1>AI Boardroom</h1><button id="new-room" class="icon" title="新建聊天室" aria-label="新建聊天室">＋</button></header>
+    <header><h1>AI Boardroom</h1><button id="new-room" class="icon" title="新建聊天室" aria-label="新建聊天室"><svg><use href="#i-plus"/></svg></button></header>
     <ul id="room-list"></ul>
   </nav>
 
   <main id="chat">
     <header>
-      <button id="toggle-rooms" class="icon narrow-only" aria-label="聊天室列表">☰</button>
-      <div class="grow"><h2 id="room-name"></h2><p id="run-status" role="status"></p></div>
-      <button id="run-button"></button>
-      <button id="toggle-side" class="icon medium-only" aria-label="成员和设置">⚙</button>
+      <button id="toggle-rooms" class="icon narrow-only" aria-label="聊天室列表"><svg><use href="#i-menu"/></svg></button>
+      <div class="grow"><h2 id="room-name"></h2><p id="room-sub" role="status"></p></div>
+      <button id="toggle-side" class="icon" title="成员和设置" aria-label="成员和设置"><svg><use href="#i-panel"/></svg></button>
     </header>
     <div id="scroller">
       <button id="older" class="link" hidden>加载更早的消息</button>
       <ol id="messages"></ol>
+      <div id="empty" hidden></div>
     </div>
+    <button id="jump" class="icon" title="回到最新消息" aria-label="回到最新消息" hidden><svg><use href="#i-down"/></svg></button>
+    <div id="track" hidden></div>
     <form id="composer">
       <ul id="mention-menu" role="listbox" aria-label="选择成员" hidden></ul>
-      <textarea id="input" rows="1" maxlength="20000" aria-label="消息" placeholder="输入消息，用 @ 指定成员"></textarea>
-      <button class="primary" type="submit">发送</button>
+      <div id="box">
+        <textarea id="input" rows="1" maxlength="20000" aria-label="消息" placeholder="输入消息，或用 @ 指定成员"></textarea>
+        <button id="send" type="submit" title="发送" aria-label="发送" disabled><svg><use href="#i-send"/></svg></button>
+      </div>
       <p id="hint"></p>
     </form>
   </main>
@@ -39,29 +53,37 @@
       <ul id="member-list"></ul>
     </section>
     <section>
-      <header><h3>讨论设置</h3></header>
+      <h3>讨论设置</h3>
       <fieldset id="mode">
-        <legend>讨论模式</legend>
-        <label><input type="radio" name="mode" value="manual"><span>手动</span></label>
-        <label><input type="radio" name="mode" value="auto"><span>自动</span></label>
+        <legend>发消息之后</legend>
+        <label><input type="radio" name="mode" value="manual"><span><b>手动</b>由一位 AI 回答，要不要讨论由你决定</span></label>
+        <label><input type="radio" name="mode" value="auto"><span><b>自动</b>大家直接开始讨论，最后给出结论</span></label>
       </fieldset>
-      <p id="mode-help" class="muted"></p>
-      <label class="row">每轮最多 AI 发言 <input id="max-turns" type="number" min="1" max="20"></label>
+      <div class="row"><span>每轮最多 AI 发言</span>
+        <span class="stepper"><button id="turns-less" aria-label="减少">−</button><output id="turns"></output><button id="turns-more" aria-label="增加">＋</button></span></div>
     </section>
     <section>
-      <header><h3>Claude 额度</h3><button id="refresh" class="link">刷新状态</button></header>
+      <header><h3>Claude 额度</h3><button id="refresh" class="link">刷新</button></header>
       <div id="usage"></div>
     </section>
     <section>
-      <details id="summary"><summary>上下文摘要</summary><p id="summary-text"></p></details>
-      <div class="actions"><button id="rename-room" class="link">重命名聊天室</button><button id="delete-room" class="link danger">删除聊天室</button></div>
+      <details id="summary"><summary>前文摘要</summary><div id="summary-text"></div></details>
     </section>
+    <section class="room-actions"><button id="rename-room" class="link">重命名聊天室</button><button id="delete-room" class="link danger">删除聊天室</button></section>
   </aside>
 </div>
 
+<dialog id="new-dialog">
+  <form method="dialog">
+    <h3>新建聊天室</h3>
+    <div id="teams"></div>
+    <div class="actions"><button type="button" class="cancel">取消</button></div>
+  </form>
+</dialog>
+
 <dialog id="room-dialog">
   <form method="dialog">
-    <h3 id="room-dialog-title"></h3>
+    <h3>重命名聊天室</h3>
     <label>名称<input id="room-dialog-name" maxlength="40" required autocomplete="off"></label>
     <p class="error" role="alert"></p>
     <div class="actions"><button type="button" class="cancel">取消</button><button class="primary" type="submit">保存</button></div>
@@ -72,9 +94,10 @@
   <form method="dialog">
     <h3 id="member-dialog-title"></h3>
     <label>名字<input id="member-name" maxlength="20" required autocomplete="off"></label>
-    <label>AI 类型<select id="member-adapter"></select></label>
-    <label>模型<select id="member-model"></select></label>
-    <label>角色说明（可选）<textarea id="member-persona" rows="3" maxlength="1000" placeholder="例如：专门挑方案的漏洞"></textarea></label>
+    <div class="two"><label>AI 类型<select id="member-adapter"></select></label><label>模型<select id="member-model"></select></label></div>
+    <label>角色说明<textarea id="member-persona" rows="4" maxlength="1000" placeholder="例如：从用户的角度挑方案的毛病"></textarea></label>
+    <label class="check"><input type="checkbox" id="member-host">由它主持：不参与争论，最后下结论</label>
+    <label class="check" id="member-enabled-row"><input type="checkbox" id="member-enabled">参加讨论</label>
     <p class="error" role="alert"></p>
     <div class="actions"><button type="button" id="member-delete" class="danger">移除成员</button><span class="grow"></span><button type="button" class="cancel">取消</button><button class="primary" type="submit">保存</button></div>
   </form>
