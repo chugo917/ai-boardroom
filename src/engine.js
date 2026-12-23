@@ -1,7 +1,10 @@
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import { AdapterError } from './adapters/base.js';
 import { KEEP_RECENT, buildRequest, filesFor, needsSummary, plainSummary, summaryRequest } from './context.js';
 import { PLAN_END, PLAN_START, parsePlan } from './plan.js';
 import { readTalk } from './talk.js';
+import { changesSince, describeFolder, describeRequest, keepCopy, undo } from './work.js';
 
 const EVERYONE = ['所有人', 'all'];
 
@@ -25,11 +28,18 @@ export function findMentions(text, members) {
  * In free talk each speaker decides who goes on, which adds one step at a time.
  */
 export class Engine {
-  constructor({ store, adapters, emit = () => {} }) {
+  /**
+   * `copies` is the folder for undo copies, `hookUrl` the address where a CLI asks
+   * for the user's permission. Without them members only talk.
+   */
+  constructor({ store, adapters, emit = () => {}, copies = null, hookUrl = null }) {
     this.store = store;
     this.adapters = adapters;
     this.emit = emit;
     this.rooms = new Map();
+    this.copies = copies;
+    this.hookUrl = hookUrl;
+    this.asking = new Map(); // token -> { roomId, live } of a turn that may ask
   }
 
   #state(roomId) {
@@ -45,7 +55,7 @@ export class Engine {
         free: run.free, limit: run.limit,
         steps: run.steps.map(({ memberId, do: task, check }) => ({ memberId, do: task, check })),
       },
-      live: live && { memberId: live.memberId, name: live.name, text: live.text, since: live.since, phase: live.phase },
+      live: live && { memberId: live.memberId, name: live.name, text: live.text, since: live.since, phase: live.phase, doing: live.doing, ask: live.asks[0] && { id: live.asks[0].id, ...live.asks[0].request } },
     };
   }
 
@@ -53,7 +63,8 @@ export class Engine {
   restore() {
     for (const { roomId, run } of this.store.unfinishedRuns()) {
       if (!run.paused) this.#post(roomId, { authorType: 'system', authorName: '系统', text: '上次软件在任务中途关闭了。已完成的部分都在，点“继续”接着做。' });
-      this.#state(roomId).run = { ...run, paused: true, failed: new Set() };
+      if (run.copy) this.#keepChanges(roomId, run, '软件关闭前');
+      this.#state(roomId).run = { ...run, copy: null, paused: true, failed: new Set() };
       this.#changed(roomId);
     }
   }
@@ -88,6 +99,51 @@ export class Engine {
       const { run } = this.#state(roomId);
       if (!run || run.paused || run.index >= run.steps.length - 1) this.#begin(roomId, { steps: [{ memberId: null }] });
     }
+  }
+
+  /** A CLI wants to do something its rules don't allow. True only if the user clicks yes. */
+  permission(token, event) {
+    const turn = this.asking.get(token);
+    if (!turn) return false;
+    return new Promise((resolve) => {
+      turn.live.asks.push({ id: randomUUID(), request: describeRequest(event), resolve });
+      this.#changed(turn.roomId);
+    });
+  }
+
+  answer(roomId, id, allow) {
+    const asks = this.#state(roomId).live?.asks ?? [];
+    const i = asks.findIndex((a) => a.id === id);
+    if (i < 0) return;
+    asks.splice(i, 1)[0].resolve(allow === true);
+    this.#changed(roomId);
+  }
+
+  /** Puts back the files one message changed. */
+  undo(message) {
+    undo(this.store.room(message.roomId).workDir, this.#copyPath(message.roomId, message.changes.copy), message.changes.files);
+    this.store.setChanges(message.id, { ...message.changes, undone: true });
+  }
+
+  copyOf(message) { return this.#copyPath(message.roomId, message.changes.copy); }
+
+  #copyPath(roomId, copy) { return path.join(this.copies, String(roomId), String(copy)); }
+
+  /** What the turn changed in the work folder, or null. */
+  #changes(roomId, run) {
+    const { copy } = run;
+    if (!copy) return null;
+    run.copy = null;
+    const files = changesSince(this.store.room(roomId).workDir, this.#copyPath(roomId, copy));
+    return files && { copy, files, undone: false };
+  }
+
+  /** After a turn that did not end well, its changes still get a message, to look at or undo. */
+  #keepChanges(roomId, run, who) {
+    try {
+      const changes = this.#changes(roomId, run);
+      if (changes) this.#post(roomId, { authorType: 'system', authorName: '系统', kind: 'changes', text: `${who}已经改了这些文件`, changes });
+    } catch (e) { console.error(e); }
   }
 
   /** The AIs split the work themselves, in at most maxTurns turns. */
@@ -243,7 +299,8 @@ export class Engine {
   async #turn(roomId, run, step, member) {
     const s = this.#state(roomId);
     const adapter = this.adapters.get(member.adapter);
-    const live = { memberId: member.id, name: member.name, text: '', phase: 'thinking', since: Date.now(), abort: new AbortController() };
+    const live = { memberId: member.id, name: member.name, text: '', phase: 'thinking', since: Date.now(), abort: new AbortController(), asks: [], doing: '' };
+    const token = randomUUID();
     const model = adapter?.models.find((m) => m.id === member.model)?.label?.replace(/（.*/, '') ?? '';
     s.live = live;
     if (run.partialId) { // the interrupted text is replaced by the new reply
@@ -268,12 +325,25 @@ export class Engine {
       // In a talk everybody reads a file once.
       if (run.free && run.steps.slice(0, run.index).some((x) => x.memberId === member.id)) step.files = [];
       const web = room.web && !!adapter.web;
+      const works = room.work && !!this.copies;
+      const work = works && !!adapter.work;
+      if (work) {
+        const copy = Date.now();
+        keepCopy(room.workDir, this.#copyPath(roomId, copy));
+        run.copy = copy;
+        this.asking.set(token, { roomId, live });
+        this.#changed(roomId);
+      }
+      const changed = recent.findLast((m) => m.changes && !m.changes.undone)?.changes.files.filter((f) => f.after).map((f) => f.path);
+      const folder = works ? { dir: room.workDir, ...describeFolder(room.workDir, work ? [] : changed) } : null;
+      const workTeam = works ? team.filter((m) => this.adapters.get(m.adapter).work).map((m) => m.name) : [];
       const request = buildRequest({
         room, member, step, recent,
         steps: run.steps, index: run.index,
         members: this.store.members(roomId),
         plan: planning ? { limit: run.limit, team: names, companies } : null,
         talk: run.free ? { limit: run.limit, turn: run.index + 1, team: names, companies } : null,
+        work, folder, workTeam,
         web, webTeam: room.web ? team.filter((m) => this.adapters.get(m.adapter).web).map((m) => m.name) : [],
         files: filesFor({ step, recent, all: this.store.files(roomId) }),
       });
@@ -293,6 +363,8 @@ export class Engine {
       };
       const reply = await adapter.generate({
         ...request, model: member.model, signal: live.abort.signal, web,
+        work: work && { dir: room.workDir, hook: this.hookUrl(token) },
+        onWork: (doing) => { live.phase = 'working'; live.doing = doing; this.#changed(roomId); },
         onSearch: () => { live.phase = 'searching'; this.#changed(roomId); },
         onRetry: () => { live.phase = 'retrying'; this.#changed(roomId); },
         onDelta: (t) => { raw += t; show(); },
@@ -300,7 +372,8 @@ export class Engine {
       raw = reply.text;
       if (planning) this.#plan(roomId, run, raw, team, member);
       const talk = run.free && readTalk(raw);
-      const text = talk ? talk.text : this.#visible(raw).trim();
+      const changes = this.#changes(roomId, run);
+      const text = (talk ? talk.text : this.#visible(raw).trim()) || (changes ? '改好了。' : '');
       if (!text && talk && run.index > 0) return { talk }; // nothing to add this time
       if (!text) throw new AdapterError('failed', '没有返回内容');
       const shared = run.steps.length > 1;
@@ -310,7 +383,7 @@ export class Engine {
         text: reply.sources ? `${text}\n\n查过的网页：${reply.sources}` : text,
         kind: step.check ? 'conclusion' : '',
         plan: planning && shared ? run.steps.map((x) => ({ name: this.store.member(x.memberId)?.name ?? '', do: x.do, check: x.check })) : null,
-        tokensIn: reply.tokensIn, tokensOut: reply.tokensOut,
+        changes, tokensIn: reply.tokensIn, tokensOut: reply.tokensOut,
       });
       return { talk };
     } catch (e) {
@@ -318,11 +391,14 @@ export class Engine {
       if (live.text.trim()) {
         run.partialId = this.#post(roomId, { authorType: 'ai', authorName: member.name, memberId: member.id, model, text: live.text, status: 'interrupted' });
       }
+      if (run.copy) this.#keepChanges(roomId, run, `${member.name}停下之前`);
       if (e.code === 'aborted') return 'aborted';
       this.#post(roomId, { authorType: 'system', authorName: '系统', kind: 'error', memberId: member.id, text: `${member.name} 无法回复：${e.message}` });
       return 'error';
     } finally {
       s.live = null;
+      this.asking.delete(token);
+      for (const a of live.asks) a.resolve(false);
       this.#changed(roomId);
       this.emit({ type: 'adapters' });
     }

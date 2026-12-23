@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import http from 'node:http';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createAdapters } from './adapters/index.js';
@@ -9,6 +10,7 @@ import { Engine } from './engine.js';
 import { FileError, MAX_FILE_BYTES, readUpload } from './files.js';
 import { Store } from './store.js';
 import { RESERVED } from './talk.js';
+import { WorkError, makeFolder, readDiff } from './work.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ASSETS = {
@@ -42,13 +44,15 @@ function text(value, label, max, { required = true } = {}) {
   return t;
 }
 
-export function createApp({ store, adapters }) {
+export function createApp({ store, adapters, copies = null, workBase = null }) {
   const clients = new Set();
   const emit = (event) => { for (const c of clients) c.write(`data: ${JSON.stringify(event)}\n\n`); };
-  const engine = new Engine({ store, adapters, emit });
+  const hookUrl = (token) => `http://127.0.0.1:${server.address().port}/api/permission/${token}`;
+  const engine = new Engine({ store, adapters, emit, copies, hookUrl });
   engine.restore();
 
   const needRoom = (id) => store.room(Number(id)) ?? (() => { throw new HttpError(404, '聊天室不存在'); })();
+  const needChanges = (id) => { const m = store.message(Number(id)); return m?.changes ? m : (() => { throw new HttpError(404, '没有这次改动'); })(); };
   const needMember = (id) => store.member(Number(id)) ?? (() => { throw new HttpError(404, '成员不存在'); })();
 
   function memberName(value, roomId, exceptId) {
@@ -66,7 +70,7 @@ export function createApp({ store, adapters }) {
 
   async function adapterList(force) {
     return Promise.all([...adapters.values()].map(async (a) => ({
-      id: a.id, label: a.label, company: a.company, models: a.models, web: !!a.web, canLogin: !!a.login, status: await a.status(force),
+      id: a.id, label: a.label, company: a.company, models: a.models, web: !!a.web, work: !!a.work, canLogin: !!a.login, status: await a.status(force),
     })));
   }
   const connected = async (id) => adapters.has(id) && !(await adapters.get(id).status()).needsKey;
@@ -115,6 +119,11 @@ export function createApp({ store, adapters }) {
         patch.talkTurns = Number.isInteger(body.talkTurns) && body.talkTurns >= 2 && body.talkTurns <= 30 ? body.talkTurns : bad('自由聊天的次数要在 2 到 30 之间');
       }
       if (body.web !== undefined) patch.web = !!body.web;
+      if (body.work !== undefined) {
+        patch.work = !!body.work;
+        if (patch.work && !workBase) bad('这里不能使用工作文件夹');
+        if (patch.work) patch.workDir = room.workDir || makeFolder(workBase, room);
+      }
       const updated = store.updateRoom(room.id, patch);
       roomsChanged();
       return updated;
@@ -122,7 +131,8 @@ export function createApp({ store, adapters }) {
     ['DELETE', /^\/api\/rooms\/(\d+)$/, async ([id]) => {
       const room = needRoom(id);
       await engine.stop(room.id);
-      store.deleteRoom(room.id);
+      store.deleteRoom(room.id); // the work folder stays, it is the user's
+      if (copies) rmSync(path.join(copies, String(room.id)), { recursive: true, force: true });
       roomsChanged();
     }],
 
@@ -140,6 +150,30 @@ export function createApp({ store, adapters }) {
       store.deleteFile(Number(id));
     }],
     ['POST', /^\/api\/rooms\/(\d+)\/(task|talk|everyone|check|pause|resume|stop)$/, ([id, action]) => { engine[action](needRoom(id).id); }],
+
+    // Claude Code asks here for a permission. The token is known only to the turn that is running.
+    ['POST', /^\/api\/permission\/([\w-]+)$/, async ([token], body) => {
+      const yes = await engine.permission(token, body);
+      return { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: yes ? { behavior: 'allow' } : { behavior: 'deny', message: '用户没有同意。不要换别的办法做同一件事。' } } };
+    }],
+    ['POST', /^\/api\/rooms\/(\d+)\/answer$/, ([id], body) => { engine.answer(needRoom(id).id, body.id, body.allow); }],
+    ['POST', /^\/api\/rooms\/(\d+)\/open-folder$/, ([id]) => {
+      const { workDir } = needRoom(id);
+      if (!workDir) bad('这个聊天室还没有工作文件夹');
+      mkdirSync(workDir, { recursive: true });
+      spawn('explorer.exe', [workDir], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
+    }],
+    ['GET', /^\/api\/messages\/(\d+)\/diff$/, ([id], _, query) => {
+      const m = needChanges(id);
+      return { lines: readDiff(engine.copyOf(m), query.get('path') ?? '') };
+    }],
+    ['POST', /^\/api\/messages\/(\d+)\/undo$/, ([id]) => {
+      const m = needChanges(id);
+      if (m.changes.undone) bad('已经撤销过了');
+      if (engine.snapshot(m.roomId).live) bad('有 AI 正在做事，请先暂停再撤销');
+      engine.undo(m);
+      emit({ type: 'changes', roomId: m.roomId, id: m.id });
+    }],
 
     ['POST', /^\/api\/rooms\/(\d+)\/members$/, ([id], body) => {
       const room = needRoom(id);
@@ -186,7 +220,7 @@ export function createApp({ store, adapters }) {
   }
   async function readBody(req) {
     if (!/^application\/json/.test(req.headers['content-type'] ?? '')) throw new HttpError(415, '只接受 JSON');
-    const bytes = await readBytes(req, 200_000, '内容太大');
+    const bytes = await readBytes(req, /^\/api\/permission\//.test(req.url) ? 20_000_000 : 200_000, '内容太大');
     let body;
     try { body = JSON.parse(bytes.toString('utf8') || '{}'); } catch { bad('JSON 格式不对'); }
     return body && typeof body === 'object' ? body : bad('JSON 格式不对');
@@ -236,7 +270,7 @@ export function createApp({ store, adapters }) {
       }
       throw new HttpError(404, '没有这个地址');
     } catch (e) {
-      const known = e instanceof HttpError || e instanceof FileError || e.code === 'offline';
+      const known = e instanceof HttpError || e instanceof FileError || e instanceof WorkError || e.code === 'offline';
       if (!known) console.error(e);
       res.writeHead(e.status ?? (known ? 400 : 500), { 'content-type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ error: known ? e.message : '内部错误，请查看运行窗口' }));
@@ -263,7 +297,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 
   const store = new Store(path.join(dataDir, 'boardroom.db'));
   store.deleteUnsentFiles();
-  const { server } = createApp({ store, adapters: createAdapters({ cwd, dataDir }) });
+  const { server } = createApp({
+    store, adapters: createAdapters({ cwd, dataDir }),
+    copies: path.join(dataDir, 'undo'), workBase: process.env.BOARDROOM_WORK || path.join(homedir(), 'AI Boardroom'),
+  });
   server.on('error', async (e) => {
     if (e.code === 'EADDRINUSE') {
       const running = await fetch(`${url}api/health`).then((r) => r.json()).catch(() => null);

@@ -54,6 +54,9 @@ const ADDED = [
   ['rooms', 'auto_name', 'INTEGER NOT NULL DEFAULT 0'], // named after the first message
   ['rooms', 'talk_turns', 'INTEGER NOT NULL DEFAULT 10'], // the cap in free talk
   ['rooms', 'web', 'INTEGER NOT NULL DEFAULT 1'], // members may look things up online
+  ['rooms', 'work', 'INTEGER NOT NULL DEFAULT 0'], // members may work in work_dir
+  ['rooms', 'work_dir', "TEXT NOT NULL DEFAULT ''"],
+  ['messages', 'changes', 'TEXT'], // JSON { copy, files, undone }, what the turn changed in work_dir
   ['rooms', 'run', 'TEXT'], // JSON, the work in progress, so a restart doesn't lose it
   ['messages', 'model', "TEXT NOT NULL DEFAULT ''"], // label of the model that wrote it
   ['messages', 'plan', 'TEXT'], // JSON, on the message that split the work
@@ -61,7 +64,7 @@ const ADDED = [
 ];
 
 const toRoom = (r) => r && {
-  id: r.id, name: r.name, mode: r.mode, maxTurns: r.max_turns, talkTurns: r.talk_turns, web: !!r.web, autoName: !!r.auto_name,
+  id: r.id, name: r.name, mode: r.mode, maxTurns: r.max_turns, talkTurns: r.talk_turns, web: !!r.web, work: !!r.work, workDir: r.work_dir, autoName: !!r.auto_name,
   summary: r.summary, summaryUpto: r.summary_upto, updatedAt: r.updated_at,
 };
 const toMember = (m) => m && {
@@ -71,6 +74,7 @@ const toMember = (m) => m && {
 const toMessage = (m) => m && {
   id: m.id, roomId: m.room_id, authorType: m.author_type, authorName: m.author_name,
   memberId: m.member_id, text: m.text, status: m.status, kind: m.kind, model: m.model, plan: m.plan ? JSON.parse(m.plan) : null,
+  changes: m.changes ? JSON.parse(m.changes) : null,
   tokensIn: m.tokens_in, tokensOut: m.tokens_out, createdAt: m.created_at,
 };
 
@@ -107,7 +111,7 @@ export class Store {
 
   updateRoom(id, patch) {
     const r = { ...this.room(id), ...patch };
-    this.db.prepare('UPDATE rooms SET name = ?, mode = ?, max_turns = ?, talk_turns = ?, web = ?, auto_name = ? WHERE id = ?').run(r.name, r.mode, r.maxTurns, r.talkTurns, r.web ? 1 : 0, r.autoName ? 1 : 0, id);
+    this.db.prepare('UPDATE rooms SET name = ?, mode = ?, max_turns = ?, talk_turns = ?, web = ?, work = ?, work_dir = ?, auto_name = ? WHERE id = ?').run(r.name, r.mode, r.maxTurns, r.talkTurns, r.web ? 1 : 0, r.work ? 1 : 0, r.workDir, r.autoName ? 1 : 0, id);
     return this.room(id);
   }
 
@@ -145,12 +149,12 @@ export class Store {
   deleteMember(id) { this.db.prepare('DELETE FROM members WHERE id = ?').run(id); }
 
   // Messages
-  addMessage(roomId, { authorType, authorName, memberId = null, text, status = 'done', kind = '', model = '', plan = null, tokensIn = null, tokensOut = null }, fileIds = []) {
+  addMessage(roomId, { authorType, authorName, memberId = null, text, status = 'done', kind = '', model = '', plan = null, changes = null, tokensIn = null, tokensOut = null }, fileIds = []) {
     const now = Date.now();
     const { lastInsertRowid } = this.db.prepare(`INSERT INTO messages
-      (room_id, author_type, author_name, member_id, text, status, kind, model, plan, tokens_in, tokens_out, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(roomId, authorType, authorName, memberId, text, status, kind, model, plan && JSON.stringify(plan), tokensIn, tokensOut, now);
+      (room_id, author_type, author_name, member_id, text, status, kind, model, plan, changes, tokens_in, tokens_out, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(roomId, authorType, authorName, memberId, text, status, kind, model, plan && JSON.stringify(plan), changes && JSON.stringify(changes), tokensIn, tokensOut, now);
     this.db.prepare('UPDATE rooms SET updated_at = ? WHERE id = ?').run(now, roomId);
     const claim = this.db.prepare('UPDATE files SET message_id = ? WHERE id = ? AND room_id = ? AND message_id IS NULL');
     for (const id of fileIds) claim.run(lastInsertRowid, id, roomId);
@@ -181,6 +185,10 @@ export class Store {
     const files = this.db.prepare('SELECT id, message_id, name, mime, size FROM files WHERE room_id = ? AND message_id IS NOT NULL ORDER BY id').all(roomId);
     return messages.map((m) => ({ ...m, files: files.filter((f) => f.message_id === m.id).map(({ message_id, ...f }) => f) }));
   }
+
+  message(id) { return toMessage(this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id)); }
+
+  setChanges(id, changes) { this.db.prepare('UPDATE messages SET changes = ? WHERE id = ?').run(JSON.stringify(changes), id); }
 
   deleteMessage(id) { this.db.prepare('DELETE FROM messages WHERE id = ?').run(id); }
 

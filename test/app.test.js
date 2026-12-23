@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { writeFileSync, mkdtempSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -16,6 +16,7 @@ import { readUpload } from '../src/files.js';
 import { parsePlan } from '../src/plan.js';
 import { readTalk } from '../src/talk.js';
 import { createApp } from '../src/server.js';
+import { diffLines } from '../src/work.js';
 import { Store } from '../src/store.js';
 
 /** A room whose members answer with "<name> <n>"; `behave` can override one call. */
@@ -346,6 +347,69 @@ test('claude: looks things up only when allowed, and shows where', async () => {
   assert.match((await ask(a, { web: true, prompt: '问\n附件「a」的内容' })).text, /WebSearch$/);
 });
 
+test('work: files in the folder, permission by click, undo', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'boardroom-'));
+  const at = (n) => path.join(dir, 'work', n);
+  const answers = [];
+  const t = setup({ names: ['甲'], mode: 'manual', behave: async (req, n) => {
+    if (n === 1) { writeFileSync(at('a.txt'), '一\n二\n'); return '写好了'; }
+    if (n === 2) { writeFileSync(at('a.txt'), '一\n三\n'); return '改好了'; }
+    if (n === 3) { writeFileSync(at('b.txt'), 'x'); answers.push(await t.engine.permission(req.work.hook, { tool_name: 'PowerShell', tool_input: { command: 'dir' } })); return '好'; }
+    if (n === 4) { writeFileSync(at('c.txt'), 'x'); return untilAborted(req.signal); }
+  } });
+  t.engine.adapters.get('fake').work = true;
+  Object.assign(t.engine, { copies: path.join(dir, 'undo'), hookUrl: (token) => token });
+  const say = async (text) => { t.engine.userMessage(t.room.id, text); await t.engine.idle(t.room.id); return t.store.messages(t.room.id).at(-1); };
+  assert.equal((await say('先聊')).changes, null); // off by default
+  assert.equal(t.calls[0].work, false);
+  t.calls.length = 0;
+  const { mkdirSync } = await import('node:fs');
+  mkdirSync(at(''), { recursive: true });
+  t.store.updateRoom(t.room.id, { work: true, workDir: at('') });
+  const first = await say('写');
+  assert.deepEqual(first.changes.files.map((f) => [f.path, f.kind, f.added, f.removed]), [['a.txt', 'new', 2, 0]]);
+  const second = await say('改');
+  assert.deepEqual(second.changes.files.map((f) => [f.kind, f.added, f.removed]), [['changed', 1, 1]]);
+  assert.throws(() => t.engine.undo(first), /后来又改过/);
+  t.engine.undo(second);
+  assert.equal(readFileSync(at('a.txt'), 'utf8'), '一\n二\n');
+  t.engine.undo(t.store.message(first.id));
+  assert.equal(existsSync(at('a.txt')), false);
+
+  const third = say('跑命令');
+  await tick();
+  const { ask } = t.engine.snapshot(t.room.id).live;
+  assert.equal(ask.detail, 'dir');
+  t.engine.answer(t.room.id, 'wrong', true);
+  assert.deepEqual(answers, []);
+  t.engine.answer(t.room.id, ask.id, true);
+  await third;
+  assert.deepEqual(answers, [true]);
+  assert.equal(await t.engine.permission(t.calls[2].work.hook, {}), false); // the turn is over
+
+  t.engine.userMessage(t.room.id, '停');
+  await tick();
+  const late = t.engine.permission(t.calls[3].work.hook, { tool_name: 'Bash', tool_input: {} });
+  t.engine.pause(t.room.id);
+  assert.equal(await late, false);
+  await t.engine.idle(t.room.id);
+  assert.deepEqual(t.store.messages(t.room.id).at(-1).changes.files.map((f) => f.path), ['c.txt']);
+  assert.deepEqual(diffLines('a\nb\nc', 'a\nc\nd'), [[' ', 'a'], ['-', 'b'], [' ', 'c'], ['+', 'd']]);
+});
+
+test('claude: working is confined by its own permission rules', async () => {
+  const a = fakeClaude('work', `out({ type: 'result', is_error: false, result: JSON.stringify([process.cwd(), process.argv.slice(3)]) });`);
+  const dir = mkdtempSync(path.join(tmpdir(), 'boardroom-'));
+  const [cwd, args] = JSON.parse((await ask(a, { web: true, work: { dir, hook: 'http://127.0.0.1:1/x' } })).text);
+  assert.equal(path.basename(cwd), path.basename(dir));
+  const { permissions, hooks } = JSON.parse(args[args.indexOf('--settings') + 1]);
+  assert.deepEqual(permissions.allow, ['Edit(./**)', 'WebSearch']);
+  assert.deepEqual(permissions.ask, ['PowerShell', 'Bash', 'WebFetch']);
+  assert.equal(hooks.PermissionRequest[0].hooks[0].url, 'http://127.0.0.1:1/x');
+  assert.equal(args[args.indexOf('--permission-mode') + 1], 'default');
+  assert.ok(!args.some((x) => /dangerously|bypass|acceptEdits/.test(x)));
+});
+
 test('claude: a used-up quota shows as limited and blocks further calls', async () => {
   const a = fakeClaude('limit', `
     out({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: Math.floor(Date.now() / 1000) + 600 } });
@@ -527,6 +591,8 @@ test('http: full flow, validation and foreign origins', async (t) => {
   assert.equal((await call('DELETE', `/files/${file.id}`, {})).status, 404); // already sent
 
   assert.equal((await call('PATCH', `/rooms/${room.id}`, { maxTurns: 0 })).status, 400);
+  assert.equal((await call('PATCH', `/rooms/${room.id}`, { work: true })).status, 400); // no folder set up here
+  assert.equal((await (await call('POST', '/permission/guess', { tool_name: 'Bash' })).json()).hookSpecificOutput.decision.behavior, 'deny');
   assert.deepEqual(await (await call('PATCH', `/rooms/${room.id}`, { mode: 'free', talkTurns: 6, web: false })).json().then((r) => [r.mode, r.talkTurns, r.web]), ['free', 6, false]);
   assert.equal((await call('POST', `/rooms/${room.id}/messages`, { text: ' ' })).status, 400);
   assert.equal((await call('GET', '/rooms/999')).status, 404);

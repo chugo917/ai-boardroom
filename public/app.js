@@ -79,7 +79,7 @@ const adapterOf = (m) => S.adapters.find((a) => a.id === m?.adapter);
 const modelOf = (m) => adapterOf(m)?.models.find((x) => x.id === m.model)?.label.replace(/（.*/, '') ?? '';
 const memberById = (id) => S.members.find((m) => m.id === id);
 const names = () => [...S.members.map((m) => m.name), '所有人'];
-const VERB = { thinking: '正在思考', searching: '正在上网查', replying: '正在回复', summarizing: '正在整理前文', retrying: '连接不顺，正在重试' };
+const VERB = { thinking: '正在思考', searching: '正在上网查', working: '正在动手做', replying: '正在回复', summarizing: '正在整理前文', retrying: '连接不顺，正在重试' };
 const phase = () => S.live?.phase;
 
 // ---- Rooms ----
@@ -144,10 +144,31 @@ const checkLabel = (s) => (s.check && !/检查|核对|审/.test(s.do) ? `检查�
 const planNode = (plan) => el('div', { className: 'plan' }, el('p', { textContent: '分工' }),
   el('ol', {}, ...plan.map((s) => el('li', {}, avatar(s.name, { size: 24 }), el('b', { textContent: s.name }), el('span', { textContent: checkLabel(s) })))));
 
+const KIND = { new: '新建', changed: '修改', deleted: '删除' };
+const FILES_SHOWN = 12;
+/** The files a turn changed, with a way to look at and undo them. */
+function changesNode(m) {
+  const { files, undone } = m.changes;
+  const count = (f) => (f.added == null ? '' : `+${f.added} −${f.removed}`);
+  return el('div', { className: `changes${undone ? ' undone' : ''}` },
+    el('header', {}, undone ? '这些改动已经撤销' : `改动了 ${files.length} 个文件`,
+      !undone && el('button', { className: 'link', textContent: '撤销', onclick: attempt(async () => {
+        if (await confirmed('撤销这次改动？', '这些文件会回到改动之前的样子，新建的文件会删除。', '撤销')) await api('POST', `/messages/${m.id}/undo`);
+      }) })),
+    el('ul', {}, ...files.slice(0, FILES_SHOWN).map((f) => el('li', {}, el('button', { textContent: f.path, title: '看改动', onclick: attempt(() => showDiff(m, f)) }), el('small', { textContent: `${KIND[f.kind]} ${count(f)}` }))),
+      files.length > FILES_SHOWN && el('li', {}, el('small', { textContent: `还有 ${files.length - FILES_SHOWN} 个文件` }))));
+}
+async function showDiff(m, f) {
+  const { lines } = await api('GET', `/messages/${m.id}/diff?path=${encodeURIComponent(f.path)}`);
+  $('diff-title').textContent = `${KIND[f.kind]}：${f.path}`;
+  $('diff').replaceChildren(...(lines ? lines.map(([k, text]) => el('div', { className: { '+': 'add', '-': 'del', '…': 'gap' }[k] ?? '', textContent: k === '…' ? '…' : `${k} ${text}` })) : [el('div', { textContent: '这不是文字文件，不能显示内容。' })]));
+  $('diff-dialog').showModal();
+}
+
 function messageNode(m, previous) {
   if (m.authorType === 'system') {
     const who = m.kind === 'error' && memberById(m.memberId);
-    return el('li', { className: 'note' }, el('span', {}, m.text,
+    return el('li', { className: 'note' }, el('span', {}, m.text, m.changes && changesNode(m),
       who && el('button', { className: 'link', textContent: '重试', onclick: attempt(() => api('POST', `/members/${who.id}/speak`)) })));
   }
   const user = m.authorType === 'user';
@@ -160,6 +181,7 @@ function messageNode(m, previous) {
       m.plan && planNode(m.plan),
       !!m.files?.length && el('ul', { className: 'files' }, ...m.files.map((f) => fileChip(f))),
       m.kind === 'conclusion' && m.status === 'done' ? verdict(m) : el('div', { className: 'bubble' }, markdown(m.text, names())),
+      m.changes && changesNode(m),
       el('div', { className: 'stamp' }, m.status === 'sending' ? '正在发送' : clock(m.createdAt), m.status === 'interrupted' && '已中断',
         !user && copyButton(m.text))));
   if (!user) li.style.setProperty('--seat', colorOf(m.authorName));
@@ -248,7 +270,7 @@ setInterval(() => { if (S.live && !S.live.text) renderLive(); }, 1000);
 
 function renderHeader() {
   $('room-name').textContent = S.room.name;
-  document.title = `${S.live ? '● ' : ''}${S.room.name} · AI Boardroom`;
+  document.title = `${S.live?.ask ? '要你点头 ' : S.live ? '● ' : ''}${S.room.name} · AI Boardroom`;
   const active = S.members.filter((m) => m.enabled).map((m) => m.name);
   $('room-sub').textContent = S.live ? `${S.live.name} ${VERB[phase()]}…` : active.join('、') || '还没有 AI 成员';
 }
@@ -263,13 +285,21 @@ function renderTrack() {
   const { run, live, members } = S;
   const act = (label, action, className = '') => el('button', { type: 'button', textContent: label, className, onclick: attempt(() => roomApi(action)) });
   const parts = [];
+  const ask = live?.ask;
+  if (ask) {
+    const say = (label, allow, className) => el('button', { type: 'button', textContent: label, className, onclick: attempt(() => roomApi('answer', { id: ask.id, allow })) });
+    $('track').className = 'asking';
+    $('track').hidden = false;
+    $('track').replaceChildren(el('div', { className: 'ask' }, el('b', { textContent: `${live.name} ${ask.title}` }), el('pre', { textContent: ask.detail }), ask.note && el('p', { className: 'muted', textContent: `它的说明：${ask.note}` })), say('允许这一次', true, 'primary'), say('不允许', false, ''), act('暂停', 'pause'));
+    return;
+  }
   const running = run && (run.free || run.steps.length > 1 || run.planning || run.paused || live);
   if (running) {
     const now = run.steps[run.index];
     if (run.steps.length > 1 && !run.free) parts.push(el('div', { className: 'seats' }, ...run.steps.map((s, i) =>
       step(memberById(s.memberId), i < run.index ? 'done' : i === run.index && live ? 'now' : 'next', s.do))));
     parts.push(el('div', { className: 'progress grow' },
-      el('b', { textContent: run.paused ? '已暂停' : live && run.planning ? `${live.name}正在分工` : live ? `${live.name}${VERB[phase()]}` : '准备下一位' }),
+      el('b', { textContent: run.paused ? '已暂停' : live && run.planning ? `${live.name}正在分工` : live ? `${live.name}${VERB[phase()]}${live.phase === 'working' && live.doing ? `：${live.doing}` : ''}` : '准备下一位' }),
       run.free ? el('span', { className: 'muted', textContent: `自由聊天，第 ${Math.min(run.index + 1, run.limit)} 次，最多 ${run.limit} 次。你可以随时插话` })
         : run.steps.length > 1 ? el('span', { className: 'muted', textContent: `第 ${run.index + 1} 步，共 ${run.steps.length} 步${now?.do ? `：${checkLabel(now)}` : ''}` })
         : run.planning && el('span', { className: 'muted', textContent: '简单的事一个人直接回答，复杂的事再分工' })));
@@ -347,6 +377,9 @@ function renderSettings() {
   $('web').checked = S.room.web;
   $('web-help').textContent = `目前只有 ${[...new Set(S.adapters.filter((a) => a.web).map((a) => a.id === 'claude-code' ? 'Claude' : a.label))].join('、') || 'Claude'} 能查`;
   $('mode-help').textContent = mode === 'free' ? '你说一句，AI 自己聊起来：互相接话、反驳、提新话题，聊完会自己停。你可以随时插话。' : mode === 'auto' ? '复杂的事由 AI 自己分工，最后换一位没参与的来检查。简单的问题只由一位回答。' : '每次只由一位 AI 回答，最省额度。用 @ 可以指定谁来答。';
+  $('work').checked = S.room.work;
+  $('open-folder').hidden = !S.room.work;
+  $('work-help').textContent = S.room.work ? '目前只有 Claude 能动手' : '让 AI 写文件，默认关闭';
   renderHint();
   $('summary-text').replaceChildren(S.room.summary ? markdown(S.room.summary) : '讨论变长后，较早的内容会压缩成摘要，之后只发送摘要和最近的消息，节省额度。');
 }
@@ -439,6 +472,10 @@ const handlers = {
     if (e.roomId !== S.room?.id || !S.live) return;
     S.live.text += e.text;
     liveFrame ||= requestAnimationFrame(() => following(renderLive));
+  },
+  changes: ({ roomId, id }) => {
+    const m = roomId === S.room?.id && S.messages.find((x) => x.id === id);
+    if (m) { m.changes.undone = true; following(renderMessages); }
   },
   summary: (e) => { if (e.roomId === S.room?.id) { S.room.summary = e.summary; renderSettings(); } },
 };
@@ -683,7 +720,7 @@ $('rename-room').onclick = () => {
 };
 $('delete-room').onclick = attempt(async () => {
   const { id, name } = S.room;
-  if (await confirmed('删除聊天室？', `“${name}”和其中全部聊天记录会被删除，无法恢复。`, '删除')) await api('DELETE', `/rooms/${id}`);
+  if (await confirmed('删除聊天室？', `“${name}”和其中全部聊天记录会被删除，无法恢复。${S.room.workDir ? '工作文件夹里的文件会留着。' : ''}`, '删除')) await api('DELETE', `/rooms/${id}`);
 });
 
 function fillModels(selected) {
@@ -730,6 +767,12 @@ $('mode').onchange = async (e) => { await saveRoom({ mode: e.target.value }); re
 $('turns-less').onclick = () => saveRoom({ [turnCap().key]: turnCap().value - 1 });
 $('turns-more').onclick = () => saveRoom({ [turnCap().key]: turnCap().value + 1 });
 $('web').onchange = (e) => saveRoom({ web: e.target.checked });
+$('work').onchange = async (e) => {
+  const on = e.target.checked;
+  if (on && !await confirmed('让 AI 在这个聊天室里动手做东西？', '会为这个聊天室建一个专用文件夹。AI 可以在里面新建和修改文件，每次改动都会列出来，可以撤销。运行命令、删除文件、打开网页，或者碰文件夹外面的东西，每次都要你点“允许”。动手比聊天更耗 Claude 额度。', '打开', false)) { e.target.checked = false; return; }
+  await saveRoom({ work: on });
+};
+$('open-folder').onclick = attempt(() => roomApi('open-folder'));
 setInterval(attempt(() => loadAdapters()), 5 * 60_000); // notices when a quota is back
 $('toggle-side').onclick = () => $('app').classList.toggle('no-side');
 $('toggle-rooms').onclick = () => $('rooms').classList.toggle('open');

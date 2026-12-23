@@ -55,7 +55,7 @@ input:not([type=radio], [type=checkbox]), dialog textarea, select { width: 100%;
 .face .lines, .face .lids { fill: none; stroke: #fff; stroke-width: 2.4; stroke-linecap: round; }
 .face .lids, .face .talk { display: none; }
 .face .talk { fill: #14171f; stroke: none; transform-origin: 20px 28.5px; }
-.face:is(.thinking, .searching, .summarizing, .retrying) .pupils { animation: ponder 2.6s ease-in-out infinite; }
+.face:is(.thinking, .searching, .working, .summarizing, .retrying) .pupils { animation: ponder 2.6s ease-in-out infinite; }
 @keyframes ponder { 0%, 45% { transform: translate(1.6px, -1.8px); } 55%, 100% { transform: translate(-1.9px, -1.8px); } }
 .face.replying .mouth { display: none; }
 .face.replying .talk { display: block; animation: talk .42s ease-in-out infinite alternate; }
@@ -191,6 +191,25 @@ li.user .files { justify-content: flex-end; }
 .plan li { display: grid; grid-template-columns: 24px auto 1fr; gap: 9px; align-items: center; line-height: 1.45; }
 .plan b { font-weight: 600; }
 
+/* Work in the folder: what changed, and requests that need the user */
+.changes { border: 1px solid var(--line); border-radius: 14px; padding: 8px 8px 8px 14px; margin-top: 6px; font-size: .94rem; text-align: left; color: var(--text); }
+.changes header { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--muted); font-size: .89rem; }
+.changes li { display: flex; align-items: baseline; gap: 10px; }
+.changes li button { background: none; padding: 2px 0; color: var(--accent); overflow: hidden; text-overflow: ellipsis; text-align: left; }
+.changes li button:hover { text-decoration: underline; }
+.changes li small { color: var(--muted); font-size: .86rem; white-space: nowrap; }
+.changes.undone li button { text-decoration: line-through; color: var(--muted); }
+#track.asking { border: 1.5px solid var(--warn); background: var(--card); border-radius: 16px; padding: 12px 14px; margin-bottom: 10px; }
+.ask { flex: 1 1 100%; }
+.ask pre { margin: 8px 0 4px; max-height: 180px; overflow: auto; background: var(--raised); border-radius: 10px; padding: 9px 12px; font: .89rem/1.5 "Cascadia Mono", Consolas, "Noto Sans SC", monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+#open-folder { margin: 2px 0 0 -6px; }
+#diff-dialog { width: min(820px, calc(100vw - 32px)); }
+#diff-title { overflow-wrap: anywhere; }
+#diff { max-height: 60vh; overflow: auto; border: 1px solid var(--line); border-radius: 12px; padding: 8px 0; font: .89rem/1.55 "Cascadia Mono", Consolas, "Noto Sans SC", monospace; }
+#diff div { padding: 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; min-height: 1.55em; }
+#diff .add { background: light-dark(#dff5e6, #143423); } #diff .del { background: light-dark(#fde5e3, #45201d); }
+#diff .gap { color: var(--muted); }
+
 /* Below the messages */
 #chat > footer { flex: none; position: relative; padding: 0 26px 12px; }
 #chat > footer > :not(#jump) { max-width: 780px; margin-inline: auto; }
@@ -244,7 +263,7 @@ li.user .files { justify-content: flex-end; }
 #member-list b { display: block; font-weight: 600; line-height: 1.4; }
 #member-list small { display: block; font-size: .89rem; line-height: 1.4; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
 #member-list small.limited { color: var(--warn); white-space: normal; }
-#member-list small:is(.thinking, .searching, .replying, .summarizing, .retrying) { color: var(--accent); white-space: normal; }
+#member-list small:is(.thinking, .searching, .working, .replying, .summarizing, .retrying) { color: var(--accent); white-space: normal; }
 #member-list .off { opacity: .55; }
 #member-list .say { font-size: .89rem; padding: 5px 12px; border-radius: 20px; }
 fieldset { border: 0; padding: 3px; margin: 10px 0 8px; display: flex; background: light-dark(#dde0e8, #1a1e26); border-radius: 13px; }
