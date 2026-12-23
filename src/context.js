@@ -85,13 +85,18 @@ export function summaryRequest(oldSummary, messages) {
     prompt: [
       oldSummary && `已有摘要：\n${oldSummary}`,
       `新增消息：\n${transcript(messages)}`,
-      '把以上内容合并成一份不超过 500 字的摘要。保留：用户的目标和要求、已交付的成果和结论、各成员的主要观点和分歧、附件名称和要点、未解决的问题。',
+      '把以上内容合并成一份不超过 500 字的摘要。用户提过的每一条限制和要求都要逐条保留（数字、日期、不能做的事），不能省略。另外保留：用户的目标、已交付的成果和结论、各成员的主要观点和分歧、附件名称和要点、未解决的问题。',
     ].filter(Boolean).join('\n\n---\n\n'),
   };
 }
 
 /** Used when no member of the room can write a summary. */
 export function plainSummary(oldSummary, messages) {
-  const added = messages.map((m) => `${m.authorName}：${withFiles(m).replace(/\s+/g, ' ').slice(0, 80)}`).join('\n');
-  return `${oldSummary}\n${added}`.trim().slice(-2000);
+  // What the user said matters most and is dropped last.
+  const line = (m) => `${m.authorName}：${withFiles(m).replace(/\s+/g, ' ').slice(0, m.authorType === 'user' ? 300 : 80)}`;
+  let all = [...oldSummary.split('\n').filter(Boolean), ...messages.map(line)];
+  const tooLong = () => all.join('\n').length > 4000;
+  while (tooLong() && all.some((l) => !l.startsWith('用户：'))) all.splice(all.findIndex((l) => !l.startsWith('用户：')), 1);
+  if (tooLong()) all = [...all.slice(0, 8), '（中间的内容已省略）', ...all.slice(-8)];
+  return all.join('\n');
 }

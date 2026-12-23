@@ -45,6 +45,7 @@ export function createApp({ store, adapters }) {
   const clients = new Set();
   const emit = (event) => { for (const c of clients) c.write(`data: ${JSON.stringify(event)}\n\n`); };
   const engine = new Engine({ store, adapters, emit });
+  engine.restore();
 
   const needRoom = (id) => store.room(Number(id)) ?? (() => { throw new HttpError(404, '聊天室不存在'); })();
   const needMember = (id) => store.member(Number(id)) ?? (() => { throw new HttpError(404, '成员不存在'); })();

@@ -52,6 +52,7 @@ CREATE INDEX IF NOT EXISTS messages_by_room ON messages (room_id, id);
 // Columns added after the first version, for databases made before them.
 const ADDED = [
   ['rooms', 'auto_name', 'INTEGER NOT NULL DEFAULT 0'], // named after the first message
+  ['rooms', 'run', 'TEXT'], // JSON, the work in progress, so a restart doesn't lose it
   ['messages', 'model', "TEXT NOT NULL DEFAULT ''"], // label of the model that wrote it
   ['messages', 'plan', 'TEXT'], // JSON, on the message that split the work
   ['messages', 'kind', "TEXT NOT NULL DEFAULT ''"], // '', 'conclusion' or 'error'
@@ -110,6 +111,13 @@ export class Store {
 
   setSummary(id, summary, upto) {
     this.db.prepare('UPDATE rooms SET summary = ?, summary_upto = ? WHERE id = ?').run(summary, upto, id);
+  }
+
+  setRun(id, run) { this.db.prepare('UPDATE rooms SET run = ? WHERE id = ?').run(run && JSON.stringify(run), id); }
+
+  /** Work that was going on when the app was last closed: [{ roomId, run }]. */
+  unfinishedRuns() {
+    return this.db.prepare('SELECT id, run FROM rooms WHERE run IS NOT NULL').all().map((r) => ({ roomId: r.id, run: JSON.parse(r.run) }));
   }
 
   deleteRoom(id) { this.db.prepare('DELETE FROM rooms WHERE id = ?').run(id); }

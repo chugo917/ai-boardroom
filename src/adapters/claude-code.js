@@ -7,6 +7,7 @@ import { lines } from './lines.js';
 
 const STATUS_TTL_MS = 5 * 60_000;
 const SILENCE_LIMIT_MS = 3 * 60_000;
+const MAX_RETRIES = 5; // about 17 seconds
 
 /** Finds the official Claude Code executable. */
 export function findClaude(env = process.env) {
@@ -93,7 +94,7 @@ export function createClaudeCode({ cwd, exe, exeArgs = [] }) {
       cached = null;
     },
 
-    async generate({ system, prompt, files = [], model, signal, onDelta }) {
+    async generate({ system, prompt, files = [], model, signal, onDelta, onRetry }) {
       const st = await this.status();
       if (st.state !== 'online') throw new AdapterError(st.state, st.detail);
       if (signal?.aborted) throw new AdapterError('aborted', '已中断');
@@ -125,6 +126,10 @@ export function createClaudeCode({ cwd, exe, exeArgs = [] }) {
           try { e = JSON.parse(line); } catch { return; }
           if (e.type === 'system' && e.subtype === 'init' && e.apiKeySource && e.apiKeySource !== 'none') {
             stop(new AdapterError('offline', '检测到 API key，为避免 API 计费已停止调用'));
+          } else if (e.type === 'system' && e.subtype === 'api_retry') {
+            onRetry?.();
+            // The CLI would go on for minutes; the user should hear about it sooner.
+            if (e.attempt > MAX_RETRIES) stop(new AdapterError('failed', e.error_status ? 'Claude 的服务器现在有问题，请稍后再试' : '连不上 Claude，请检查网络'));
           } else if (e.type === 'stream_event' && e.event?.delta?.type === 'text_delta') {
             text += e.event.delta.text;
             onDelta?.(e.event.delta.text);

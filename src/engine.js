@@ -46,7 +46,20 @@ export class Engine {
     };
   }
 
-  #changed(roomId) { this.emit({ type: 'run', roomId, ...this.snapshot(roomId) }); }
+  /** After a restart: unfinished work waits, paused, for the user to go on. */
+  restore() {
+    for (const { roomId, run } of this.store.unfinishedRuns()) {
+      if (!run.paused) this.#post(roomId, { authorType: 'system', authorName: '系统', text: '上次软件在任务中途关闭了。已完成的部分都在，点“继续”接着做。' });
+      this.#state(roomId).run = { ...run, paused: true, failed: new Set() };
+      this.#changed(roomId);
+    }
+  }
+
+  #changed(roomId) {
+    const { run } = this.#state(roomId);
+    this.store.setRun(roomId, run && { ...run, failed: undefined });
+    this.emit({ type: 'run', roomId, ...this.snapshot(roomId) });
+  }
 
   #post(roomId, message, fileIds) {
     if (!this.store.room(roomId)) return; // deleted meanwhile
@@ -99,6 +112,7 @@ export class Engine {
     const s = this.#state(roomId);
     if (!s.run?.paused) return;
     s.run.paused = false;
+    s.run.failed.clear(); // they may be reachable again
     this.#schedule(roomId, s.run);
   }
 
@@ -144,7 +158,9 @@ export class Engine {
       const member = await this.#who(roomId, run, step);
       if (!active()) return;
       if (!member) {
-        this.#post(roomId, { authorType: 'system', authorName: '系统', text: await this.#whyNobody(roomId) });
+        const keep = run.limit > 1 || run.steps.length > 1;
+        this.#post(roomId, { authorType: 'system', authorName: '系统', text: await this.#whyNobody(roomId) + (keep ? '任务已暂停，已完成的部分都在，恢复后点“继续”。' : '') });
+        if (keep && active()) { run.paused = true; this.#changed(roomId); }
         break;
       }
       step.memberId = member.id;
@@ -170,7 +186,7 @@ export class Engine {
     if (!members.length) return '这个聊天室里没有参加讨论的 AI 成员，请在右侧添加或启用。';
     const states = await Promise.all(members.map((m) => this.adapters.get(m.adapter)?.status()));
     const reasons = new Set(states.filter((s) => s && s.state !== 'online').map((s) => s.detail));
-    return reasons.size ? `现在没有能发言的 AI：${[...reasons].join('；')}。` : '没有其他 AI 能接手，已经停下。';
+    return reasons.size ? `现在没有能发言的 AI：${[...reasons].join('；')}。` : '没有其他 AI 能接手。';
   }
 
   async #ready(roomId, run) {

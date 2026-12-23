@@ -9,6 +9,7 @@
 - Claude 通过官方 Claude Code 命令行调用，使用 Claude 订阅额度。检测到 API key 或非订阅登录时会拒绝调用。
 - GPT 通过官方 Codex 程序（`codex app-server`）调用，使用 ChatGPT 会员的 Codex 额度，不用 API key，额度用完时停止。需要先在 Codex 桌面版登录。
 - Gemini 使用你自己的谷歌免费 API key，在界面里填写，保存在 `data/gemini-key.txt`，不会提交到 Git。免费版的内容会被谷歌用来改进产品，不要发机密内容。
+- 任务做到一半时软件被关闭，下次打开会停在原处，点“继续”接着做。
 - 聊天记录保存在 `data/boardroom.db`，不会提交到 Git。发给 AI 的内容是摘要加最近的消息，不是完整历史。
 - 可以上传 PDF、Word（docx）、图片和文本文件，每个最大 10 MB。内容只发给需要的成员。
 - 语音输入使用浏览器自带的识别，声音会发给浏览器厂商（Edge 是微软）。应用不保存录音。

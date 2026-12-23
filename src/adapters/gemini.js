@@ -44,7 +44,7 @@ export function createGemini({ keyFile, retryMs = RETRY_MS, base = 'https://gene
     label: 'Gemini（谷歌免费 key）',
     company: 'Google',
     models: [{ id: 'gemini-helium', label: 'Gemini Helium' }, { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen' }, { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' }, { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite' }],
-    summaryModel: null,
+    summaryModel: 'gemini-3.5-flash-lite',
 
     async status() {
       if (!key) return { state: 'offline', detail: '还没有连接 Gemini', needsKey: true };

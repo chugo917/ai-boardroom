@@ -10,7 +10,7 @@ import { createClaudeCode, subscriptionEnv } from '../src/adapters/claude-code.j
 import { createGemini, nextReset } from '../src/adapters/gemini.js';
 import { createSimulated } from '../src/adapters/simulated.js';
 import { chatgptEnv, createCodexCli } from '../src/adapters/codex-cli.js';
-import { KEEP_RECENT } from '../src/context.js';
+import { KEEP_RECENT, plainSummary } from '../src/context.js';
 import { Engine, findMentions } from '../src/engine.js';
 import { readUpload } from '../src/files.js';
 import { parsePlan } from '../src/plan.js';
@@ -174,12 +174,38 @@ test('someone else takes over from a member that fails', async () => {
   assert.ok(t.store.messages(t.room.id).some((m) => m.authorType === 'system' && m.text.includes('额度已用完')));
 });
 
-test('if every member fails, the work stops', async () => {
+test('if every member fails, the task waits and can go on', async () => {
   const t = setup({ behave: () => { throw new AdapterError('failed', '坏了'); } });
   t.engine.userMessage(t.room.id, '开始');
   await t.engine.idle(t.room.id);
   assert.equal(t.calls.length, 2);
-  assert.equal(t.engine.snapshot(t.room.id).run, null);
+  assert.equal(t.engine.snapshot(t.room.id).run.paused, true);
+  t.engine.resume(t.room.id);
+  await t.engine.idle(t.room.id);
+  assert.equal(t.calls.length, 4);
+});
+
+test('unfinished work survives a restart', async () => {
+  const t = setup({ behave: (req, n) => (n === 1 ? plan(['甲', 'a'], ['乙', 'b', true]) : n === 2 ? untilAborted(req.signal) : undefined) });
+  t.engine.userMessage(t.room.id, '开始');
+  await tick();
+  const events = [];
+  const again = new Engine({ store: t.store, adapters: t.engine.adapters, emit: (e) => events.push(e) }); // as after a crash
+  again.restore();
+  assert.match(t.store.messages(t.room.id).at(-1).text, /中途关闭/);
+  assert.deepEqual([again.snapshot(t.room.id).run.paused, again.snapshot(t.room.id).run.index], [true, 1]);
+  again.resume(t.room.id);
+  await again.idle(t.room.id);
+  assert.deepEqual(t.said(), ['甲', '乙']);
+  assert.equal(t.store.unfinishedRuns().length, 0);
+});
+
+test('a plain summary keeps what the user asked for', () => {
+  const m = (authorType, text) => ({ authorType, authorName: authorType === 'user' ? '用户' : '甲', text });
+  let s = plainSummary('', [m('user', '预算最多 5000 元')]);
+  for (let i = 0; i < 200; i++) s = plainSummary(s, [m('user', `问题${i}`.padEnd(60, '。')), m('ai', 'x'.repeat(200))]);
+  assert.match(s, /5000/);
+  assert.ok(s.length < 6000);
 });
 
 test('files go only to the members that need them', async () => {
@@ -388,6 +414,13 @@ test('gemini: key check, streaming, limits and pause', async (t) => {
   await assert.rejects(ask(a), { code: 'limited' });
   assert.equal((await a.status()).state, 'limited');
   assert.equal(nextReset(new Date('2026-12-23T07:30:00Z')), Date.parse('2026-12-23T08:00:00Z'));
+});
+
+test('claude: an unreachable service is reported soon', async () => {
+  const a = fakeClaude('offline', "for (let i = 1; i <= 6; i++) out({ type: 'system', subtype: 'api_retry', attempt: i, error_status: null }); setInterval(() => {}, 1000);");
+  let retries = 0;
+  await assert.rejects(ask(a, { onRetry: () => { retries++; } }), /连不上 Claude/);
+  assert.equal(retries, 6);
 });
 
 test('claude: abort ends the process', async () => {

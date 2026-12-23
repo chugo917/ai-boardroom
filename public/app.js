@@ -79,7 +79,7 @@ const adapterOf = (m) => S.adapters.find((a) => a.id === m?.adapter);
 const modelOf = (m) => adapterOf(m)?.models.find((x) => x.id === m.model)?.label.replace(/（.*/, '') ?? '';
 const memberById = (id) => S.members.find((m) => m.id === id);
 const names = () => [...S.members.map((m) => m.name), '所有人'];
-const VERB = { thinking: '正在思考', replying: '正在回复', summarizing: '正在整理前文', retrying: '排队中，对方服务器太忙，正在重试' };
+const VERB = { thinking: '正在思考', replying: '正在回复', summarizing: '正在整理前文', retrying: '连接不顺，正在重试' };
 const phase = () => (S.live?.text ? 'replying' : S.live?.phase);
 
 // ---- Rooms ----
