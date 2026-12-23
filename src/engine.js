@@ -4,7 +4,7 @@ import { AdapterError } from './adapters/base.js';
 import { KEEP_RECENT, buildRequest, filesFor, needsSummary, plainSummary, summaryRequest } from './context.js';
 import { PLAN_END, PLAN_START, parsePlan, readResult } from './plan.js';
 import { readTalk } from './talk.js';
-import { changesSince, describeFolder, describeRequest, keepCopy, undo } from './work.js';
+import { changesSince, describeFolder, describeRequest, keepCopy, renameFolder, undo } from './work.js';
 
 const EVERYONE = ['所有人', 'all'];
 
@@ -29,6 +29,13 @@ export function findMentions(text, members) {
  * back and is repeated, until it passes or the turns are used up.
  * In free talk each speaker decides who goes on, which adds one step at a time.
  */
+/** A room's name from the first thing the user asked: the first part of the sentence. */
+export function titleOf(text) {
+  const line = text.replace(/@\S+/g, '').trim().replace(/^帮我做[：:]\s*/, '').split('\n')[0].trim();
+  const part = line.match(/^.{4,}?(?=[，。；！？,;!?])/)?.[0] ?? line;
+  return part.slice(0, 40);
+}
+
 export class Engine {
   /**
    * `copies` is the folder for undo copies, `hookUrl` the address where a CLI asks
@@ -88,8 +95,9 @@ export class Engine {
     this.#post(roomId, { authorType: 'user', authorName: '用户', text }, fileIds);
     let room = this.store.room(roomId);
     if (room.autoName) {
-      const name = text.replace(/@\S+/g, '').trim().split('\n')[0].slice(0, 40);
+      const name = titleOf(text);
       if (name) room = this.store.updateRoom(roomId, { name, autoName: false });
+      if (name && room.workDir) room = this.store.updateRoom(roomId, { workDir: renameFolder(room.workDir, room) });
     }
     const mentioned = findMentions(text, this.store.members(roomId).filter((m) => m.enabled));
     if (mentioned.length > 1 && EVERYONE.some((w) => text.includes(`@${w}`))) this.everyone(roomId);

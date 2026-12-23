@@ -1,7 +1,7 @@
 // The folder a room's members may work in: copies for undo, and what changed.
 
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 const SKIP = new Set(['node_modules', '.git', '.venv', '__pycache__']); // can be made again, too big to copy
@@ -18,6 +18,16 @@ export function makeFolder(base, room) {
   const dir = path.join(base, `${room.id} ${name || '聊天室'}`);
   mkdirSync(dir, { recursive: true });
   return dir;
+}
+
+/** An unused folder takes the name the room got since. Returns its path. */
+export function renameFolder(dir, room) {
+  try {
+    if (readdirSync(dir).length) return dir;
+    const next = makeFolder(path.dirname(dir), room);
+    if (next !== dir) rmdirSync(dir); // only works on an empty folder
+    return next;
+  } catch { return dir; }
 }
 
 /** Relative paths of the files in `dir`. Links are not followed. */

@@ -11,13 +11,13 @@ import { createGemini, nextReset } from '../src/adapters/gemini.js';
 import { createSimulated } from '../src/adapters/simulated.js';
 import { chatgptEnv, createCodexCli } from '../src/adapters/codex-cli.js';
 import { KEEP_RECENT, plainSummary } from '../src/context.js';
-import { Engine, findMentions } from '../src/engine.js';
+import { Engine, findMentions, titleOf } from '../src/engine.js';
 import { readUpload } from '../src/files.js';
 import { parsePlan } from '../src/plan.js';
 import { readTalk } from '../src/talk.js';
 import { backUp, inspect, restore } from '../src/backup.js';
 import { createApp } from '../src/server.js';
-import { diffLines } from '../src/work.js';
+import { diffLines, makeFolder, renameFolder } from '../src/work.js';
 import { Store } from '../src/store.js';
 
 /** A room whose members answer with "<name> <n>"; `behave` can override one call. */
@@ -519,6 +519,18 @@ test('backups: one a day, the oldest go, and one can be restored', async () => {
   store = open();
   assert.equal(store.rooms().length, 1); // a bad backup changes nothing
   store.close();
+});
+
+test('a room and its unused work folder are named after the first request', async () => {
+  assert.equal(titleOf('帮我做：一个记账网页，双击就能用。\n要能：导出'), '一个记账网页');
+  assert.equal(titleOf('@Claude-A 你好'), '你好');
+  const base = mkdtempSync(path.join(tmpdir(), 'boardroom-'));
+  const old = makeFolder(base, { id: 7, name: '新聊天室' });
+  const now = renameFolder(old, { id: 7, name: '一个记账网页' });
+  assert.deepEqual(readdirSync(base), ['7 一个记账网页']);
+  writeFileSync(path.join(now, 'a.txt'), 'x');
+  assert.equal(renameFolder(now, { id: 7, name: '别的' }), now); // in use: stays
+  assert.deepEqual(readdirSync(base), ['7 一个记账网页']);
 });
 
 test('claude: working is confined by its own permission rules', async () => {
