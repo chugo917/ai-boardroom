@@ -1,5 +1,6 @@
 import { AdapterError } from './adapters/base.js';
-import { KEEP_RECENT, buildRequest, needsSummary, plainSummary, summaryRequest } from './context.js';
+import { KEEP_RECENT, buildRequest, filesFor, needsSummary, plainSummary, summaryRequest } from './context.js';
+import { PLAN_END, PLAN_START, parsePlan } from './plan.js';
 
 const EVERYONE = ['所有人', 'all'];
 
@@ -16,10 +17,10 @@ export function findMentions(text, members) {
 }
 
 /**
- * Runs the discussions. Each room has at most one run:
- *   queue      member ids that must speak, or null for a free discussion
- *   single     one default member answers, when the user named nobody
- *   remaining  AI turns left
+ * Runs the work in each room. A room has at most one run, a list of steps:
+ *   { memberId, do, check, files }   memberId null means "whoever is free"
+ * A task starts with one step. Whoever takes it splits the work, which adds
+ * the other steps, so a simple request costs one AI turn and no more.
  */
 export class Engine {
   constructor({ store, adapters, emit = () => {} }) {
@@ -37,44 +38,50 @@ export class Engine {
   snapshot(roomId) {
     const { run, live } = this.#state(roomId);
     return {
-      run: run && { paused: run.paused, remaining: run.remaining, total: run.total, spoken: run.spoken },
+      run: run && {
+        paused: run.paused, index: run.index, planning: run.limit > 1 && !run.planned,
+        steps: run.steps.map(({ memberId, do: task, check }) => ({ memberId, do: task, check })),
+      },
       live: live && { memberId: live.memberId, name: live.name, text: live.text, since: live.since, phase: live.text ? 'replying' : live.phase },
     };
   }
 
   #changed(roomId) { this.emit({ type: 'run', roomId, ...this.snapshot(roomId) }); }
 
-  #post(roomId, message) {
+  #post(roomId, message, fileIds) {
     if (!this.store.room(roomId)) return; // deleted meanwhile
-    const saved = this.store.addMessage(roomId, message);
+    const saved = this.store.addMessage(roomId, message, fileIds);
     this.emit({ type: 'message', roomId, message: saved });
     return saved.id;
   }
 
-  userMessage(roomId, text) {
-    this.#post(roomId, { authorType: 'user', authorName: '用户', text });
+  userMessage(roomId, text, fileIds = []) {
+    this.#post(roomId, { authorType: 'user', authorName: '用户', text }, fileIds);
     let room = this.store.room(roomId);
     if (room.autoName) {
       const name = text.replace(/@\S+/g, '').trim().split('\n')[0].slice(0, 40);
       if (name) room = this.store.updateRoom(roomId, { name, autoName: false });
     }
     const mentioned = findMentions(text, this.store.members(roomId).filter((m) => m.enabled));
-    if (mentioned.length) this.#begin(roomId, mentioned.slice(0, room.maxTurns).map((m) => m.id));
-    else if (room.mode === 'auto') this.#begin(roomId, null);
+    if (mentioned.length) this.#begin(roomId, { steps: mentioned.slice(0, room.maxTurns).map((m) => ({ memberId: m.id })) });
+    else if (room.mode === 'auto') this.task(roomId);
     else {
       // Manual mode: one AI answers, unless someone is still due to speak.
       const { run } = this.#state(roomId);
-      if (!run || run.paused || run.remaining <= 1) this.#begin(roomId, null, { single: true });
+      if (!run || run.paused || run.index >= run.steps.length - 1) this.#begin(roomId, { steps: [{ memberId: null }] });
     }
   }
 
-  /** Starts a free discussion of up to maxTurns AI turns. */
-  discuss(roomId) { this.#begin(roomId, null); }
+  /** The AIs split the work themselves, in at most maxTurns turns. */
+  task(roomId) { this.#begin(roomId, { steps: [{ memberId: null }], limit: this.store.room(roomId).maxTurns }); }
 
-  /** The host sums up now. Without a host, the last speaker's successor does. */
-  conclude(roomId) { this.#begin(roomId, null, { single: true, conclude: true }); }
+  /** Someone other than the last author checks the latest result. */
+  check(roomId) {
+    const last = this.store.contextMessages(roomId, 0).findLast((m) => m.authorType === 'ai');
+    this.#begin(roomId, { steps: [{ memberId: null, not: last?.memberId, check: true, do: '独立检查最新的内容，改正后重新交付' }] });
+  }
 
-  speak(roomId, memberId) { this.#begin(roomId, [memberId]); }
+  speak(roomId, memberId) { this.#begin(roomId, { steps: [{ memberId }] }); }
 
   pause(roomId) {
     const s = this.#state(roomId);
@@ -103,9 +110,11 @@ export class Engine {
   idle(roomId) { return this.#state(roomId).chain; }
 
   // A new run replaces the old one. The current speaker finishes first.
-  #begin(roomId, queue, { single = false, conclude = false } = {}) {
-    const total = single ? 1 : queue ? queue.length : this.store.room(roomId).maxTurns;
-    const run = { queue, single, conclude, spoken: [], partialId: null, total, remaining: total, paused: false, lastSpeaker: null, skip: new Set() };
+  #begin(roomId, { steps, limit = 1 }) {
+    const run = {
+      steps: steps.map((x) => ({ do: '', check: false, files: null, ...x })),
+      limit, index: 0, planned: false, paused: false, partialId: null, failed: new Set(),
+    };
     this.#state(roomId).run = run;
     this.#schedule(roomId, run);
   }
@@ -119,20 +128,25 @@ export class Engine {
   async #loop(roomId, run) {
     const s = this.#state(roomId);
     const active = () => s.run === run && !run.paused;
-    while (active() && run.remaining > 0) {
-      const member = await this.#next(roomId, run);
+    while (active() && run.index < run.steps.length) {
+      const step = run.steps[run.index];
+      const assigned = step.memberId; // null when any member may take the step
+      const member = await this.#who(roomId, run, step);
       if (!active()) return;
       if (!member) {
         this.#post(roomId, { authorType: 'system', authorName: '系统', text: await this.#whyNobody(roomId) });
         break;
       }
-      const outcome = await this.#turn(roomId, run, member);
-      if (outcome === 'aborted') return; // the turn is taken again after resume
-      if (outcome === 'error') run.skip.add(member.id);
-      if (run.queue) run.queue.shift();
-      run.lastSpeaker = member.id;
-      if (outcome === 'done') run.spoken.push(member.id);
-      run.remaining--;
+      step.memberId = member.id;
+      const outcome = await this.#turn(roomId, run, step, member);
+      if (outcome === 'aborted') return; // the step is taken again after resume
+      if (outcome === 'error') {
+        run.failed.add(member.id);
+        // In a task somebody else takes over. A member the user named does not
+        // get replaced; the error message says what happened.
+        if (run.limit > 1 || assigned === null) { step.memberId = null; continue; }
+      }
+      run.index++;
       this.#changed(roomId);
     }
     if (s.run === run && !run.paused) {
@@ -146,48 +160,31 @@ export class Engine {
     if (!members.length) return '这个聊天室里没有参加讨论的 AI 成员，请在右侧添加或启用。';
     const states = await Promise.all(members.map((m) => this.adapters.get(m.adapter)?.status()));
     const reasons = new Set(states.filter((s) => s && s.state !== 'online').map((s) => s.detail));
-    return `现在没有能发言的 AI${reasons.size ? `：${[...reasons].join('；')}` : ''}。`;
+    return reasons.size ? `现在没有能发言的 AI：${[...reasons].join('；')}。` : '没有其他 AI 能接手，已经停下。';
   }
 
-  async #next(roomId, run) {
-    const members = this.store.members(roomId).filter((m) => m.enabled);
-    if (run.queue) {
-      // Someone the user asked for by name gets a visible error if unavailable.
-      while (run.queue.length) {
-        const m = members.find((x) => x.id === run.queue[0]);
-        if (m) return m;
-        run.queue.shift();
-        run.remaining--;
-      }
-      return null;
-    }
+  async #ready(roomId, run) {
     const ready = [];
-    for (const m of members) {
-      if (run.skip.has(m.id)) continue;
-      const st = await this.adapters.get(m.adapter)?.status();
-      if (st?.state === 'online') ready.push(m);
+    for (const m of this.store.members(roomId)) {
+      if (!m.enabled || run.failed.has(m.id)) continue;
+      if ((await this.adapters.get(m.adapter)?.status())?.state === 'online') ready.push(m);
     }
-    // The host stays out of the debate and speaks last.
-    const host = ready.find((m) => m.host);
-    const debaters = ready.filter((m) => !m.host);
-    if (host && (run.conclude || (run.total > 1 && run.remaining === 1))) return host;
-    if (run.single && !run.conclude) {
-      // Prefer a real AI. If it is unavailable, choosing it shows the reason.
-      const real = (m) => !this.adapters.get(m.adapter)?.scripted;
-      return debaters.find(real) ?? ready.find(real) ?? members.find(real) ?? ready[0] ?? null;
-    }
-    const last = this.store.contextMessages(roomId, 0).at(-1);
-    if (last?.authorType === 'ai') {
-      const named = findMentions(last.text, debaters).find((m) => m.id !== last.memberId);
-      if (named) return named;
-    }
-    // Otherwise take turns, carrying on from whoever spoke last.
-    const lastId = run.lastSpeaker ?? last?.memberId ?? 0;
-    const speakers = debaters.length ? debaters : ready;
-    return speakers.find((m) => m.id > lastId) ?? speakers[0] ?? null;
+    // Scripted members only step in when there is no real AI.
+    const real = ready.filter((m) => !this.adapters.get(m.adapter).scripted);
+    return real.length ? real : ready;
   }
 
-  async #turn(roomId, run, member) {
+  async #who(roomId, run, step) {
+    if (step.memberId !== null) {
+      const m = this.store.member(step.memberId);
+      if (m?.enabled) return m;
+    }
+    const ready = await this.#ready(roomId, run);
+    const busy = new Set([step.not, ...run.steps.map((x) => x.memberId)]);
+    return ready.find((m) => !busy.has(m.id)) ?? ready.find((m) => m.id !== step.not) ?? ready[0] ?? null;
+  }
+
+  async #turn(roomId, run, step, member) {
     const s = this.#state(roomId);
     const adapter = this.adapters.get(member.adapter);
     const live = { memberId: member.id, name: member.name, text: '', phase: 'thinking', since: Date.now(), abort: new AbortController() };
@@ -199,30 +196,53 @@ export class Engine {
       run.partialId = null;
     }
     this.#changed(roomId);
-    const isFinal = member.host || run.conclude || (!run.queue && run.total > 1 && run.remaining === 1);
     try {
       if (!adapter) throw new AdapterError('offline', '未知的 AI 类型');
       await this.#compress(roomId, live);
       const room = this.store.room(roomId);
       if (!room) return 'aborted';
+      const team = await this.#ready(roomId, run);
+      const planning = run.index === 0 && run.limit > 1 && team.length > 1;
+      if (planning) { run.steps.length = 1; step.do = ''; run.planned = false; } // a retry plans again
+      const recent = this.store.contextMessages(roomId, room.summaryUpto);
+      const company = (m) => this.adapters.get(m.adapter).company ?? '其他';
+      const mixed = new Set(team.map(company)).size > 1;
       const request = buildRequest({
-        room, member,
+        room, member, step, recent,
+        steps: run.steps, index: run.index,
         members: this.store.members(roomId),
-        recent: this.store.contextMessages(roomId, room.summaryUpto),
-        isFinal,
+        plan: planning ? { limit: run.limit, team: team.map((m) => m.name), companies: mixed && team.map((m) => `${m.name}（${company(m)}）`).join('、') } : null,
+        files: filesFor({ step, recent, all: this.store.files(roomId) }),
       });
+
+      let raw = '';
+      let sent = 0; // how much of the visible text was passed on
+      const show = () => {
+        const visible = this.#visible(raw, planning && (() => this.#plan(roomId, run, raw, team, member)));
+        if (visible.length <= sent) return;
+        const text = visible.slice(sent);
+        const first = !sent;
+        sent = visible.length;
+        live.text = visible;
+        if (first) this.#changed(roomId);
+        else this.emit({ type: 'delta', roomId, memberId: member.id, text });
+      };
       const reply = await adapter.generate({
         ...request, model: member.model, signal: live.abort.signal,
-        onDelta: (t) => {
-          const first = !live.text;
-          live.text += t;
-          if (first) this.#changed(roomId);
-          else this.emit({ type: 'delta', roomId, memberId: member.id, text: t });
-        },
+        onDelta: (t) => { raw += t; show(); },
       });
-      if (!reply.text) throw new AdapterError('failed', '没有返回内容');
+      raw = reply.text;
+      if (planning) this.#plan(roomId, run, raw, team, member);
+      const text = this.#visible(raw).trim();
+      if (!text) throw new AdapterError('failed', '没有返回内容');
+      const team_ = run.steps.length > 1;
       s.live = null;
-      this.#post(roomId, { authorType: 'ai', authorName: member.name, memberId: member.id, model, kind: isFinal ? 'conclusion' : '', ...reply });
+      this.#post(roomId, {
+        authorType: 'ai', authorName: member.name, memberId: member.id, model, text,
+        kind: step.check ? 'conclusion' : '',
+        plan: planning && team_ ? run.steps.map((x) => ({ name: this.store.member(x.memberId)?.name ?? '', do: x.do, check: x.check })) : null,
+        tokensIn: reply.tokensIn, tokensOut: reply.tokensOut,
+      });
       return 'done';
     } catch (e) {
       s.live = null;
@@ -237,6 +257,29 @@ export class Engine {
       this.#changed(roomId);
       this.emit({ type: 'adapters' });
     }
+  }
+
+  /** The reply without the plan block. `onPlan` runs once the block is complete. */
+  #visible(raw, onPlan) {
+    const t = raw.trimStart();
+    if (PLAN_START.startsWith(t.slice(0, PLAN_START.length))) {
+      const end = t.indexOf(PLAN_END);
+      if (end < 0) return '';
+      onPlan?.();
+      return t.slice(end + PLAN_END.length).trimStart();
+    }
+    return t;
+  }
+
+  /** Adds the steps the first speaker planned. */
+  #plan(roomId, run, raw, team, member) {
+    if (run.planned) return;
+    const steps = parsePlan(raw, { team, first: member, limit: run.limit });
+    if (!steps) return; // no usable plan: the reply stands on its own
+    run.planned = true;
+    run.steps[0].do = steps[0].do;
+    run.steps.push(...steps.slice(1));
+    this.#changed(roomId);
   }
 
   /** Folds older messages into the room summary once there are enough of them. */

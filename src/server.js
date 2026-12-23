@@ -6,16 +6,26 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createAdapters } from './adapters/index.js';
 import { Engine } from './engine.js';
+import { FileError, MAX_FILE_BYTES, readUpload } from './files.js';
 import { Store } from './store.js';
-import { TEAMS } from './teams.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ASSETS = {
   '/': ['index.html', 'text/html'],
   '/app.js': ['app.js', 'text/javascript'],
   '/markdown.js': ['markdown.js', 'text/javascript'],
+  '/faces.js': ['faces.js', 'text/javascript'],
+  '/voice.js': ['voice.js', 'text/javascript'],
+  '/theme.js': ['theme.js', 'text/javascript'],
   '/style.css': ['style.css', 'text/css'],
 };
+
+// Members start equal. Who does what is decided per task, by the AIs.
+const NEW_ROOM = [
+  { name: 'Claude-A', adapter: 'claude-code', model: 'sonnet' },
+  { name: 'Claude-B', adapter: 'claude-code', model: 'sonnet' },
+  { name: 'GPT', adapter: 'codex-cli', model: 'default' },
+];
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -53,7 +63,7 @@ export function createApp({ store, adapters }) {
 
   async function adapterList(force) {
     return Promise.all([...adapters.values()].map(async (a) => ({
-      id: a.id, label: a.label, models: a.models, canLogin: !!a.login, status: await a.status(force),
+      id: a.id, label: a.label, company: a.company, models: a.models, canLogin: !!a.login, status: await a.status(force),
     })));
   }
   const roomsChanged = () => emit({ type: 'rooms' });
@@ -70,12 +80,10 @@ export function createApp({ store, adapters }) {
       emit({ type: 'adapters' });
     }],
 
-    ['GET', /^\/api\/teams$/, () => TEAMS.map(({ id, label, description }) => ({ id, label, description }))],
     ['POST', /^\/api\/rooms$/, (_, body) => {
-      const team = TEAMS.find((t) => t.id === (body.team ?? TEAMS[0].id)) ?? bad('没有这个阵容');
       // Without a name, the room is named after its first message.
       const room = body.name ? store.createRoom(text(body.name, '聊天室名称', 40)) : store.createRoom('新聊天室', true);
-      for (const m of team.members) store.addMember(room.id, m);
+      for (const m of NEW_ROOM) if (adapters.has(m.adapter)) store.addMember(room.id, m);
       roomsChanged();
       return room;
     }],
@@ -106,10 +114,16 @@ export function createApp({ store, adapters }) {
       store.messages(needRoom(id).id, { before: Number(query.get('before')) || undefined })],
     ['POST', /^\/api\/rooms\/(\d+)\/messages$/, ([id], body) => {
       const room = needRoom(id);
-      engine.userMessage(room.id, text(body.text, '消息', 20000));
+      const fileIds = Array.isArray(body.fileIds) ? body.fileIds.map(Number) : [];
+      if (fileIds.length > 10) bad('一次最多发 10 个文件');
+      engine.userMessage(room.id, text(body.text, '消息', 20000), fileIds);
       roomsChanged();
     }],
-    ['POST', /^\/api\/rooms\/(\d+)\/(discuss|conclude|pause|resume|stop)$/, ([id, action]) => { engine[action](needRoom(id).id); }],
+    ['DELETE', /^\/api\/files\/(\d+)$/, ([id]) => {
+      if (!store.unsentFile(Number(id))) throw new HttpError(404, '文件不存在或已经发送');
+      store.deleteFile(Number(id));
+    }],
+    ['POST', /^\/api\/rooms\/(\d+)\/(task|check|pause|resume|stop)$/, ([id, action]) => { engine[action](needRoom(id).id); }],
 
     ['POST', /^\/api\/rooms\/(\d+)\/members$/, ([id], body) => {
       const room = needRoom(id);
@@ -118,8 +132,6 @@ export function createApp({ store, adapters }) {
         name: memberName(body.name, room.id),
         adapter: body.adapter,
         model: memberModel(body.adapter, body.model),
-        persona: text(body.persona ?? '', '角色说明', 1000, { required: false }),
-        host: !!body.host,
       });
       membersChanged(room.id);
       return member;
@@ -129,9 +141,7 @@ export function createApp({ store, adapters }) {
       const patch = {};
       if (body.name !== undefined) patch.name = memberName(body.name, m.roomId, m.id);
       if (body.model !== undefined) patch.model = memberModel(m.adapter, body.model);
-      if (body.persona !== undefined) patch.persona = text(body.persona, '角色说明', 1000, { required: false });
       if (body.enabled !== undefined) patch.enabled = !!body.enabled;
-      if (body.host !== undefined) patch.host = !!body.host;
       const updated = store.updateMember(m.id, patch);
       membersChanged(m.roomId);
       return updated;
@@ -148,17 +158,21 @@ export function createApp({ store, adapters }) {
     }],
   ];
 
-  async function readBody(req) {
-    if (!/^application\/json/.test(req.headers['content-type'] ?? '')) throw new HttpError(415, '只接受 JSON');
+  async function readBytes(req, max, tooLarge) {
     const chunks = [];
     let size = 0;
     for await (const c of req) {
       size += c.length;
-      if (size > 200_000) throw new HttpError(413, '内容太大');
+      if (size > max) throw new HttpError(413, tooLarge);
       chunks.push(c);
     }
+    return Buffer.concat(chunks);
+  }
+  async function readBody(req) {
+    if (!/^application\/json/.test(req.headers['content-type'] ?? '')) throw new HttpError(415, '只接受 JSON');
+    const bytes = await readBytes(req, 200_000, '内容太大');
     let body;
-    try { body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { bad('JSON 格式不对'); }
+    try { body = JSON.parse(bytes.toString('utf8') || '{}'); } catch { bad('JSON 格式不对'); }
     return body && typeof body === 'object' ? body : bad('JSON 格式不对');
   }
 
@@ -186,6 +200,16 @@ export function createApp({ store, adapters }) {
         req.on('close', () => clients.delete(res));
         return;
       }
+      const upload = req.method === 'POST' && url.pathname.match(/^\/api\/rooms\/(\d+)\/files$/);
+      if (upload) {
+        // Not a type a plain web form can send, so other sites can't post here.
+        if (req.headers['content-type'] !== 'application/octet-stream') throw new HttpError(415, '上传格式不对');
+        const room = needRoom(upload[1]);
+        const bytes = await readBytes(req, MAX_FILE_BYTES, '文件不能超过 10 MB');
+        const file = store.addFile(room.id, readUpload(url.searchParams.get('name') ?? '', bytes));
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+        return res.end(JSON.stringify(file));
+      }
       for (const [method, pattern, handler] of routes) {
         const match = req.method === method && url.pathname.match(pattern);
         if (!match) continue;
@@ -196,7 +220,7 @@ export function createApp({ store, adapters }) {
       }
       throw new HttpError(404, '没有这个地址');
     } catch (e) {
-      const known = e instanceof HttpError || e.code === 'offline';
+      const known = e instanceof HttpError || e instanceof FileError || e.code === 'offline';
       if (!known) console.error(e);
       res.writeHead(e.status ?? (known ? 400 : 500), { 'content-type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ error: known ? e.message : '内部错误，请查看运行窗口' }));
@@ -222,6 +246,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   mkdirSync(cwd, { recursive: true });
 
   const store = new Store(path.join(dataDir, 'boardroom.db'));
+  store.deleteUnsentFiles();
   const { server } = createApp({ store, adapters: createAdapters({ cwd }) });
   server.on('error', async (e) => {
     if (e.code === 'EADDRINUSE') {

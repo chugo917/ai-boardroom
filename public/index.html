@@ -4,82 +4,83 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI Boardroom</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232b7de0'/%3E%3Cpath d='M7 9h12v8h-7l-3 3v-3H7zM21 13h4v8h-2v3l-3-3h-6v-2h7z' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='11' fill='%233b6cf0'/%3E%3Ccircle cx='13.500' cy='17' r='5' fill='%23fff'/%3E%3Ccircle cx='26.500' cy='17' r='5' fill='%23fff'/%3E%3Ccircle cx='14' cy='17.500' r='2.500'/%3E%3Ccircle cx='27' cy='17.500' r='2.500'/%3E%3Cpath d='M13 27q7 6 14 0' fill='none' stroke='%23fff' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+<script src="/theme.js"></script>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <svg hidden>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
-  <symbol id="i-panel" viewBox="0 0 24 24"><path d="M4 5h16v14H4zM15 5v14"/></symbol>
+  <symbol id="i-people" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.500"/><path d="M2.500 19c.6-3.500 3-5.500 6.500-5.500s5.900 2 6.500 5.500M16 5a3.500 3.500 0 0 1 0 6.500M18 14c2 .7 3.200 2.400 3.500 5"/></symbol>
   <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></symbol>
   <symbol id="i-copy" viewBox="0 0 24 24"><path d="M9 9h10v11H9zM15 9V4H5v11h4"/></symbol>
-  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.500l4.500 4.500L19 7.500"/></symbol>
+  <symbol id="i-clip" viewBox="0 0 24 24"><path d="M19 11.500l-7.300 7.300a4.500 4.500 0 0 1-6.400-6.400l7.800-7.800a3 3 0 0 1 4.300 4.300l-7.700 7.700a1.500 1.500 0 0 1-2.200-2.200l6.800-6.700"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M13 3H6v18h12V8zM13 3v5h5"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.500 11.500a6.500 6.500 0 0 0 13 0M12 18v3"/></symbol>
+  <symbol id="i-auto" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 4v16M12 7l5 2M12 12h8M12 17l5-2"/></symbol>
+  <symbol id="i-light" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 3v1.500M12 19.500V21M3 12h1.500M19.500 12H21M5.600 5.600l1.100 1.100M17.300 17.300l1.100 1.100M18.400 5.600l-1.100 1.100M6.700 17.300l-1.100 1.100"/></symbol>
+  <symbol id="i-dark" viewBox="0 0 24 24"><path d="M19.500 14.500A8 8 0 0 1 9.500 4.500a8 8 0 1 0 10 10z"/></symbol>
 </svg>
 
 <div id="app">
   <nav id="rooms" aria-label="聊天室">
-    <header><h1>AI Boardroom</h1><button id="new-room" class="icon" title="新建聊天室" aria-label="新建聊天室"><svg><use href="#i-plus"/></svg></button></header>
+    <header><h1>AI Boardroom</h1><button id="theme" class="icon"></button></header>
+    <button id="new-room"><svg><use href="#i-plus"/></svg>新建聊天室</button>
     <ul id="room-list"></ul>
+    <section id="usage" aria-label="Claude 额度"></section>
   </nav>
 
   <main id="chat">
     <header>
       <button id="toggle-rooms" class="icon narrow-only" aria-label="聊天室列表"><svg><use href="#i-menu"/></svg></button>
       <div class="grow"><h2 id="room-name"></h2><p id="room-sub" role="status"></p></div>
-      <button id="toggle-side" class="icon" title="成员和设置" aria-label="成员和设置"><svg><use href="#i-panel"/></svg></button>
+      <button id="toggle-side" class="icon" title="成员和讨论设置" aria-label="成员和讨论设置"><svg><use href="#i-people"/></svg></button>
+      <details id="room-menu"><summary class="icon" title="更多" aria-label="更多"><svg><use href="#i-more"/></svg></summary>
+        <div><button id="rename-room">重命名聊天室</button><button id="delete-room" class="danger">删除聊天室</button></div></details>
     </header>
     <div id="scroller">
       <button id="older" class="link" hidden>加载更早的消息</button>
       <ol id="messages"></ol>
       <div id="empty" hidden></div>
     </div>
-    <button id="jump" class="icon" title="回到最新消息" aria-label="回到最新消息" hidden><svg><use href="#i-down"/></svg></button>
-    <div id="track" hidden></div>
-    <form id="composer">
-      <ul id="mention-menu" role="listbox" aria-label="选择成员" hidden></ul>
-      <div id="box">
-        <textarea id="input" rows="1" maxlength="20000" aria-label="消息" placeholder="输入消息，或用 @ 指定成员"></textarea>
-        <button id="send" type="submit" title="发送" aria-label="发送" disabled><svg><use href="#i-send"/></svg></button>
-      </div>
-      <p id="hint"></p>
-    </form>
+    <footer>
+      <button id="jump" class="icon" title="回到最新消息" aria-label="回到最新消息" hidden><svg><use href="#i-down"/></svg></button>
+      <div id="track" hidden></div>
+      <form id="composer">
+        <ul id="mention-menu" role="listbox" aria-label="选择成员" hidden></ul>
+        <ul id="attached" aria-label="要发送的文件" hidden></ul>
+        <div id="box">
+          <button id="attach" type="button" class="icon" title="添加文件" aria-label="添加文件"><svg><use href="#i-clip"/></svg></button>
+          <input id="file" type="file" multiple hidden accept=".pdf,.docx,.txt,.md,.csv,.json,.html,.xml,.log,.srt,.js,.ts,.py,.css,.png,.jpg,.jpeg,.gif,.webp">
+          <textarea id="input" rows="1" maxlength="20000" aria-label="消息" placeholder="说说你想做什么"></textarea>
+          <button id="mic" type="button" class="icon"><svg><use href="#i-mic"/></svg></button>
+          <button id="send" type="submit" title="发送" aria-label="发送" disabled><svg><use href="#i-send"/></svg></button>
+        </div>
+        <p id="hint" role="status"></p>
+      </form>
+    </footer>
   </main>
 
-  <aside id="side" aria-label="成员和设置">
-    <section>
-      <header><h3>AI 成员</h3><button id="add-member" class="link">添加</button></header>
-      <ul id="member-list"></ul>
-    </section>
-    <section>
-      <h3>讨论设置</h3>
-      <fieldset id="mode">
-        <legend>发消息之后</legend>
-        <label><input type="radio" name="mode" value="manual"><span><b>手动</b>由一位 AI 回答，要不要讨论由你决定</span></label>
-        <label><input type="radio" name="mode" value="auto"><span><b>自动</b>大家直接开始讨论，最后给出结论</span></label>
-      </fieldset>
-      <div class="row"><span>每轮最多 AI 发言</span>
-        <span class="stepper"><button id="turns-less" aria-label="减少">−</button><output id="turns"></output><button id="turns-more" aria-label="增加">＋</button></span></div>
-    </section>
-    <section>
-      <header><h3>Claude 额度</h3><button id="refresh" class="link">刷新</button></header>
-      <div id="usage"></div>
-    </section>
-    <section>
-      <details id="summary"><summary>前文摘要</summary><div id="summary-text"></div></details>
-    </section>
-    <section class="room-actions"><button id="rename-room" class="link">重命名聊天室</button><button id="delete-room" class="link danger">删除聊天室</button></section>
+  <aside id="side" aria-label="成员和讨论设置">
+    <header><h3>成员</h3><button id="add-member" class="link">添加成员</button></header>
+    <ul id="member-list"></ul>
+    <h3>回应方式</h3>
+    <fieldset id="mode">
+      <legend>回应方式</legend>
+      <label><input type="radio" name="mode" value="manual"><span>单独回答</span></label>
+      <label><input type="radio" name="mode" value="auto"><span>分工合作</span></label>
+    </fieldset>
+    <p id="mode-help" class="muted"></p>
+    <div class="row"><span>每次最多 AI 发言</span>
+      <span class="stepper"><button id="turns-less" aria-label="减少">−</button><output id="turns"></output><button id="turns-more" aria-label="增加">＋</button></span></div>
+    <details id="summary"><summary>前文摘要</summary><div id="summary-text"></div></details>
   </aside>
 </div>
-
-<dialog id="new-dialog">
-  <form method="dialog">
-    <h3>新建聊天室</h3>
-    <div id="teams"></div>
-    <div class="actions"><button type="button" class="cancel">取消</button></div>
-  </form>
-</dialog>
 
 <dialog id="room-dialog">
   <form method="dialog">
@@ -95,8 +96,6 @@
     <h3 id="member-dialog-title"></h3>
     <label>名字<input id="member-name" maxlength="20" required autocomplete="off"></label>
     <div class="two"><label>AI 类型<select id="member-adapter"></select></label><label>模型<select id="member-model"></select></label></div>
-    <label>角色说明<textarea id="member-persona" rows="4" maxlength="1000" placeholder="例如：从用户的角度挑方案的毛病"></textarea></label>
-    <label class="check"><input type="checkbox" id="member-host">由它主持：不参与争论，最后下结论</label>
     <label class="check" id="member-enabled-row"><input type="checkbox" id="member-enabled">参加讨论</label>
     <p class="error" role="alert"></p>
     <div class="actions"><button type="button" id="member-delete" class="danger">移除成员</button><span class="grow"></span><button type="button" class="cancel">取消</button><button class="primary" type="submit">保存</button></div>
@@ -105,8 +104,9 @@
 
 <dialog id="confirm-dialog">
   <form method="dialog">
+    <h3 id="confirm-title"></h3>
     <p id="confirm-text"></p>
-    <div class="actions"><button value="no">取消</button><button id="confirm-yes" class="danger" value="yes"></button></div>
+    <div class="actions"><button value="no">取消</button><button id="confirm-yes" value="yes"></button></div>
   </form>
 </dialog>
 

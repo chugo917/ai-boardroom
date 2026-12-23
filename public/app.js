@@ -1,17 +1,21 @@
+import { COLORS, face, partOf } from './faces.js';
 import { markdown } from './markdown.js';
+import { listen, voiceIsLocal, voiceSupported } from './voice.js';
 
 const $ = (id) => document.getElementById(id);
 const S = {
-  rooms: [], adapters: [], teams: [],
+  rooms: [], adapters: [],
   room: null, members: [], messages: [], run: null, live: null, more: false,
   busy: new Map(), // roomId -> who is speaking there
   unread: new Set(),
 };
 const PAGE = 100;
-const EXAMPLES = [
-  '我想用业余时间做一个副业，每周只有 10 小时，应该从什么开始？',
-  '小团队做内部工具，应该自己开发，还是买现成的软件？',
-  '帮我评审这个计划，找出最大的风险：',
+const TEMPLATES = [
+  ['评审方案', '找漏洞，给出改好的版本', '帮我评审下面这个方案：先找出最大的漏洞和风险，再给出改好的版本。\n\n方案：'],
+  ['做决定', '比较选项，给出明确建议', '帮我做一个决定，比较各个选项，最后给出明确的建议和理由。\n\n我要决定的是：\n我的选项：\n我最在意的是：'],
+  ['写文档', '分工写初稿，检查后交付', '帮我写一份可以直接用的文档。\n\n文档是：\n给谁看：\n必须包含：'],
+  ['检查文件', '找出错误、矛盾和遗漏', '检查我上传的文件，找出错误、前后矛盾和遗漏的地方，并写出应该怎么改。'],
+  ['拆解计划', '把目标变成能执行的步骤', '把下面的目标拆成能执行的计划，写清楚步骤、先后顺序、时间和风险。\n\n目标：\n期限和条件：'],
 ];
 
 // ---- Helpers ----
@@ -53,24 +57,23 @@ function icon(name) {
   return svg;
 }
 
-const COLORS = ['#2f7fd1', '#c4512d', '#2c8a57', '#8a56c2', '#b0457f', '#a06a10', '#1f8493', '#5b6fd0'];
-function colorOf(name) {
-  const i = S.members.findIndex((m) => m.name === name); // members of a room never share a colour until they run out
-  if (i >= 0) return COLORS[i % COLORS.length];
-  return COLORS[[...name].reduce((h, c) => (h * 31 + c.codePointAt(0)) >>> 0, 7) % COLORS.length];
-}
-function avatar(name, { small = false, state, color = colorOf(name) } = {}) {
-  const a = el('span', { className: `avatar${small ? ' small' : ''}`, textContent: [...name][0]?.toUpperCase() ?? '?' }, state && el('i', { className: state }));
-  a.style.background = color;
-  a.setAttribute('aria-hidden', 'true');
-  return a;
-}
+const hash = (text) => [...text].reduce((h, c) => (h * 31 + c.codePointAt(0)) >>> 0, 7);
+const colorOf = (name) => {
+  const i = S.members.findIndex((m) => m.name === name); // colours repeat only after all are in use
+  return COLORS[(i >= 0 ? i : hash(name)) % COLORS.length];
+};
+const avatar = (name, { size = 38, state } = {}) => face({ color: colorOf(name), part: partOf(S.members.find((m) => m.name === name)), size, state });
+/** Up to three small faces that stand for a room. */
+const group = (members) => el('span', { className: 'group' }, ...members.slice(0, 3).map((m, i) =>
+  face({ color: COLORS[i % COLORS.length], part: partOf(m), size: members.length > 1 ? 24 : 38 })));
 
 const clock = (ms) => new Date(ms).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
 function dayName(ms) {
   const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(ms).setHours(0, 0, 0, 0)) / 86400000);
   return days === 0 ? '今天' : days === 1 ? '昨天' : new Date(ms).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' });
 }
+/** A moment in the future, such as "今天 20:15" or "12月27日 08:52". */
+const when = (ms) => `${new Date(ms).toDateString() === new Date().toDateString() ? '今天' : new Date(ms).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' })} ${clock(ms)} `;
 const adapterOf = (m) => S.adapters.find((a) => a.id === m?.adapter);
 const modelOf = (m) => adapterOf(m)?.models.find((x) => x.id === m.model)?.label.replace(/（.*/, '') ?? '';
 const memberById = (id) => S.members.find((m) => m.id === id);
@@ -84,7 +87,7 @@ function renderRooms() {
   $('room-list').replaceChildren(...S.rooms.map((r) => {
     const busy = S.busy.get(r.id);
     const b = el('button', { onclick: attempt(() => openRoom(r.id)) },
-      avatar(r.name, { color: COLORS[r.id % COLORS.length] }),
+      group(r.members),
       el('strong', { textContent: r.name }),
       el('time', { textContent: dayName(r.updatedAt) === '今天' ? clock(r.updatedAt) : dayName(r.updatedAt) }),
       el('span', { className: `preview${busy ? ' busy' : ''}`, textContent: busy ? `${busy} 正在发言…` : r.preview || '还没有消息' }),
@@ -109,6 +112,37 @@ function copyButton(text) {
 const sameGroup = (a, b) => a && a.authorType === b.authorType && a.authorName === b.authorName
   && !a.kind && !b.kind && b.createdAt - a.createdAt < 5 * 60_000 && dayName(a.createdAt) === dayName(b.createdAt);
 
+const unfolded = new Set(); // conclusions the user opened
+/** A conclusion shows its headline first; long reasoning is folded. */
+function verdict(m) {
+  const [head, ...rest] = m.text.trim().split(/\n+/);
+  const body = rest.join('\n').trim();
+  const headline = head.replace(/^#+\s*/, '').replace(/\*\*/g, '').replace(/^结论[：:]\s*/, '');
+  const long = body.length > 700; // a result is there to be read; only fold what fills the screen
+  const card = el('div', { className: 'verdict' }, el('p', { textContent: `${m.authorName}检查后的结果` }), el('div', { className: 'headline', textContent: headline }),
+    body && el('div', { className: 'bubble' }, markdown(m.text.trim().slice(head.length), names())));
+  if (long) {
+    const b = el('button', { type: 'button' });
+    const show = () => {
+      const open = unfolded.has(m.id);
+      card.classList.toggle('folded', !open);
+      b.textContent = open ? '收起' : '展开全部';
+      b.setAttribute('aria-expanded', open);
+    };
+    b.onclick = () => { if (!unfolded.delete(m.id)) unfolded.add(m.id); show(); };
+    card.append(b);
+    show();
+  }
+  return card;
+}
+
+const kb = (n) => (n < 1000 ? `${n} B` : n < 1e6 ? `${Math.round(n / 1000)} KB` : `${(n / 1e6).toFixed(1)} MB`);
+const fileChip = (f, ...more) => el('li', { className: 'file' }, icon('file'), el('span', { textContent: f.name, title: f.name }), el('small', { textContent: f.size ? kb(f.size) : '正在上传' }), ...more);
+const checkLabel = (s) => (s.check && !/检查|核对|审/.test(s.do) ? `检查：${s.do}` : s.do);
+/** How the AIs split a task, shown above the reply that decided it. */
+const planNode = (plan) => el('div', { className: 'plan' }, el('p', { textContent: '分工' }),
+  el('ol', {}, ...plan.map((s) => el('li', {}, avatar(s.name, { size: 24 }), el('b', { textContent: s.name }), el('span', { textContent: checkLabel(s) })))));
+
 function messageNode(m, previous) {
   if (m.authorType === 'system') {
     const who = m.kind === 'error' && memberById(m.memberId);
@@ -118,14 +152,16 @@ function messageNode(m, previous) {
   const user = m.authorType === 'user';
   const first = !sameGroup(previous, m);
   const name = el('b', { textContent: m.authorName });
-  name.style.color = `color-mix(in oklab, ${colorOf(m.authorName)} 78%, var(--text))`;
   const li = el('li', { className: [m.authorType, first && 'first', m.status, m.kind].filter(Boolean).join(' ') },
     !user && avatar(m.authorName),
     el('div', { className: 'content' },
-      !user && first && el('div', { className: 'who' }, name, m.model, m.kind === 'conclusion' && el('span', { className: 'tag', textContent: '结论' })),
-      el('div', { className: 'bubble' }, markdown(m.text, names())),
+      !user && first && el('div', { className: 'who' }, name, m.model),
+      m.plan && planNode(m.plan),
+      !!m.files?.length && el('ul', { className: 'files' }, ...m.files.map((f) => fileChip(f))),
+      m.kind === 'conclusion' && m.status === 'done' ? verdict(m) : el('div', { className: 'bubble' }, markdown(m.text, names())),
       el('div', { className: 'stamp' }, m.status === 'sending' ? '正在发送' : clock(m.createdAt), m.status === 'interrupted' && '已中断',
         !user && copyButton(m.text))));
+  if (!user) li.style.setProperty('--seat', colorOf(m.authorName));
   if (m.tokensIn) li.querySelector('.stamp').title = `输入 ${m.tokensIn}，输出 ${m.tokensOut} tokens`;
   return li;
 }
@@ -165,11 +201,22 @@ function renderEmpty() {
   if (!empty) return;
   const active = S.members.filter((m) => m.enabled);
   $('empty').replaceChildren(
-    el('h3', { textContent: active.length > 1 ? '把问题交给他们讨论' : active.length ? `和 ${active[0].name} 聊聊` : '先在右侧添加一位 AI 成员' }),
-    el('div', { className: 'cast' }, ...active.map((m) => el('div', {}, avatar(m.name),
-      el('div', {}, el('b', { textContent: m.name }), el('p', { textContent: (m.persona || modelOf(m)).split('。')[0] }))))),
-    el('p', { className: 'muted', textContent: '可以从这些问题开始' }),
-    el('div', { className: 'ideas' }, ...EXAMPLES.map((t) => el('button', { textContent: t, onclick: () => { input.value = t; input.focus(); composed(); } }))));
+    el('h3', { textContent: active.length > 1 ? '交代一件事，AI 自己分工' : active.length ? `和 ${active[0].name} 聊聊` : '先在右侧添加一位 AI 成员' }),
+    el('div', { className: 'cast' }, ...active.map((m) => el('div', {}, avatar(m.name, { size: 64 }),
+      el('b', { textContent: m.name }), el('p', { textContent: memberState(m).state === 'limited' ? '额度受限' : adapterOf(m)?.company ?? '' })))),
+    el('div', { className: 'ideas' }, ...TEMPLATES.map(([name, what, text]) => el('button', { onclick: () => useTemplate(text) }, el('b', { textContent: name }), el('span', { textContent: what })))));
+}
+
+/** Fills the input box; the cursor goes to the first blank to complete. */
+function useTemplate(text) {
+  endVoice();
+  input.value = text;
+  const blank = text.indexOf('：\n', text.indexOf('\n\n') + 1);
+  const at = text.includes('\n\n') && blank > 0 ? blank + 1 : text.length;
+  input.focus();
+  input.setSelectionRange(at, at);
+  composed();
+  if (text.includes('上传的文件') && !attached().length) $('file').click();
 }
 
 let liveFrame = 0;
@@ -188,8 +235,9 @@ function renderLive() {
     renderEmpty();
   }
   const bubble = node.querySelector('.bubble');
+  node.querySelector('.face').className = `face ${phase()}`;
   if (S.live.text) return bubble.replaceChildren(markdown(S.live.text, names()));
-  if (!bubble.querySelector('.dots')) bubble.replaceChildren(el('span', { className: 'thinking' }, el('span', { className: 'dots' }, el('i'), el('i'), el('i')), el('span', { className: 'elapsed' })));
+  if (!bubble.querySelector('.dots')) bubble.replaceChildren(el('span', { className: 'thinking-text' }, el('span', { className: 'dots' }, el('i'), el('i'), el('i')), el('span', { className: 'elapsed' })));
   const seconds = Math.floor((Date.now() - S.live.since) / 1000);
   bubble.querySelector('.elapsed').textContent = `${VERB[phase()]}${seconds > 2 ? ` ${seconds} 秒` : ''}`;
 }
@@ -204,37 +252,37 @@ function renderHeader() {
   $('room-sub').textContent = S.live ? `${S.live.name} ${VERB[phase()]}…` : active.join('、') || '还没有 AI 成员';
 }
 
-function step(member, state) {
-  return el('span', { className: `step ${state}` }, member ? avatar(member.name, { small: true }) : el('span', { className: 'blank' }),
-    member && el('span', { textContent: member.name }), state === 'done' && icon('check'));
+function step(member, state, title = '') {
+  return el('span', { className: `seat ${state}`, title },
+    member ? avatar(member.name, { size: 34, state: state === 'now' ? phase() : '' }) : el('span', { className: 'blank' }),
+    el('span', { textContent: state === 'done' && member ? `${member.name} ✓` : member?.name ?? '待定' }));
 }
 
 function renderTrack() {
   const { run, live, members } = S;
   const act = (label, action, className = '') => el('button', { type: 'button', textContent: label, className, onclick: attempt(() => roomApi(action)) });
   const parts = [];
-  if (run && (run.total > 1 || run.paused || live)) {
-    if (run.total > 1) {
-      const host = members.find((m) => m.host && m.enabled);
-      parts.push(...run.spoken.map((id) => step(memberById(id), 'done')));
-      const left = run.remaining - (live ? 1 : 0);
-      if (live) parts.push(step(memberById(live.memberId), 'now'));
-      for (let i = 0; i < Math.min(left, 6); i++) parts.push(step(i === left - 1 && live?.memberId !== host?.id ? host : null, 'next'));
-    }
-    parts.push(el('span', { className: 'grow' }));
-    if (run.paused) parts.push(el('span', { className: 'muted', textContent: '已暂停' }), act('继续', 'resume', 'primary'), act('结束', 'stop'));
+  const running = run && (run.steps.length > 1 || run.planning || run.paused || live);
+  if (running) {
+    const now = run.steps[run.index];
+    if (run.steps.length > 1) parts.push(el('div', { className: 'seats' }, ...run.steps.map((s, i) =>
+      step(memberById(s.memberId), i < run.index ? 'done' : i === run.index && live ? 'now' : 'next', s.do))));
+    parts.push(el('div', { className: 'progress grow' },
+      el('b', { textContent: run.paused ? '已暂停' : live && run.planning ? `${live.name}正在分工` : live ? `${live.name}${VERB[phase()]}` : '准备下一位' }),
+      run.steps.length > 1 ? el('span', { className: 'muted', textContent: `第 ${run.index + 1} 步，共 ${run.steps.length} 步${now?.do ? `：${checkLabel(now)}` : ''}` })
+        : run.planning && el('span', { className: 'muted', textContent: '简单的事一个人直接回答，复杂的事再分工' })));
+    if (run.paused) parts.push(act('继续', 'resume', 'primary'), act('结束', 'stop'));
     else parts.push(act('暂停', 'pause'));
   } else if (!run) {
     const last = S.messages.findLast((m) => m.authorType !== 'system');
     const active = members.filter((m) => m.enabled && adapterOf(m)?.status.state === 'online');
-    const host = active.find((m) => m.host);
-    const other = active.find((m) => !m.host && m.id !== last?.memberId);
+    const other = active.find((m) => m.id !== last?.memberId);
     if (last && active.length > 1) {
-      if (last.authorType === 'ai' && other && !last.kind) parts.push(el('button', { type: 'button', textContent: `让${other.name}回应`, onclick: attempt(() => api('POST', `/members/${other.id}/speak`)) }));
-      parts.push(act(last.kind === 'conclusion' ? '再讨论一轮' : '开始讨论', 'discuss'));
-      if (host && last.kind !== 'conclusion' && S.messages.filter((m) => m.authorType === 'ai').length > 1) parts.push(act('现在下结论', 'conclude'));
+      if (last.authorType === 'ai') parts.push(act(last.kind === 'conclusion' ? '换个人再检查' : `让${other.name}检查`, 'check'));
+      if (last.kind !== 'conclusion') parts.push(act('分工合作', 'task'));
     }
   }
+  $('track').className = running ? 'running' : '';
   $('track').replaceChildren(...parts);
   $('track').hidden = !parts.length;
 }
@@ -245,7 +293,7 @@ function memberState(m) {
   if (S.live?.memberId === m.id) return { state: phase(), label: VERB[phase()] };
   if (!m.enabled) return { state: 'offline', label: '不参加' };
   const st = adapterOf(m)?.status ?? { state: 'offline', detail: '正在检查状态…' };
-  if (st.state === 'limited') return { state: 'limited', label: `额度受限，${clock(st.resetsAt)} 恢复` };
+  if (st.state === 'limited') return { state: 'limited', label: `额度受限，${when(st.resetsAt)}恢复` };
   if (st.state === 'online') return { state: 'online', label: '在线' };
   return { state: 'offline', label: st.detail || '离线' };
 }
@@ -254,27 +302,25 @@ function renderMembers() {
   $('member-list').replaceChildren(...S.members.map((m) => {
     const st = memberState(m);
     return el('li', { className: m.enabled ? '' : 'off' },
-      el('button', { className: 'open', title: '编辑成员', onclick: () => editMember(m) }, avatar(m.name, { state: st.state }),
+      el('button', { className: 'open', title: '编辑成员', onclick: () => editMember(m) }, avatar(m.name, { size: 44, state: st.state }),
         el('span', {}, el('b', { textContent: m.name }), el('small', { className: st.state, textContent: [st.label, st.state === 'online' && modelOf(m)].filter(Boolean).join(' · ') }))),
       m.enabled && el('button', { className: 'say', textContent: '发言', title: `让${m.name}现在发言`, disabled: st.state !== 'online', onclick: attempt(() => api('POST', `/members/${m.id}/speak`)) }));
   }));
 }
 
 function renderUsage() {
-  const st = S.adapters.find((x) => x.id === 'claude-code')?.status;
-  if (!st) return;
   const bar = (label, v) => {
     if (v == null) return null;
     const fill = el('i');
     fill.style.width = `${Math.min(100, v * 100)}%`;
     return el('label', {}, label, el('span', { textContent: `已用 ${Math.round(v * 100)}%` }), el('span', { className: `meter${v > 0.8 ? ' high' : ''}` }, fill));
   };
-  $('usage').replaceChildren(...[
-    el('p', { className: 'muted', textContent: st.state === 'limited' ? `额度已用完，${new Date(st.resetsAt).toLocaleString('zh-CN')} 恢复` : st.detail }),
-    bar('5 小时', st.usage?.fiveHour), bar('每周', st.usage?.sevenDay),
-    !st.usage && st.state === 'online' && el('p', { className: 'muted', textContent: 'Claude 发言后会显示用量。和你平时用 Claude 共用同一份额度。' }),
-    st.needsLogin && el('button', { className: 'primary', textContent: '登录 Claude', onclick: login }),
-  ].filter(Boolean));
+  $('usage').replaceChildren(...S.adapters.filter((a) => a.company && (a.id === 'claude-code' || S.members.some((m) => m.adapter === a.id))).flatMap(({ id, status: st }) => [
+    el('p', { textContent: st.state === 'limited' ? `${st.detail}，${when(st.resetsAt)}恢复` : st.detail }),
+    st.state !== 'limited' && bar('5 小时', st.usage?.fiveHour), st.state !== 'limited' && bar('每周', st.usage?.sevenDay),
+    !st.usage && st.state === 'online' && el('p', { className: 'muted', textContent: '发言后显示用量' }),
+    st.needsLogin && id === 'claude-code' && el('button', { className: 'primary', textContent: '登录 Claude', onclick: login }),
+  ]).filter(Boolean), el('button', { className: 'link', textContent: '刷新额度', onclick: attempt(() => loadAdapters(true)) }));
 }
 const login = attempt(async (event) => {
   event.target.disabled = true;
@@ -288,8 +334,17 @@ function renderSettings() {
   $('turns').textContent = S.room.maxTurns;
   $('turns-less').disabled = S.room.maxTurns <= 1;
   $('turns-more').disabled = S.room.maxTurns >= 20;
-  $('hint').textContent = auto ? `自动模式：发送后大家会讨论，最多 ${S.room.maxTurns} 次发言` : '手动模式：发送后由一位 AI 回答';
+  $('mode-help').textContent = auto ? '复杂的事由 AI 自己分工，最后换一位没参与的来检查。简单的问题只由一位回答。' : '每次只由一位 AI 回答，最省额度。用 @ 可以指定谁来答。';
+  renderHint();
   $('summary-text').replaceChildren(S.room.summary ? markdown(S.room.summary) : '讨论变长后，较早的内容会压缩成摘要，之后只发送摘要和最近的消息，节省额度。');
+}
+
+function renderHint() {
+  const on = !!voice;
+  const active = S.members.filter((m) => m.enabled).length;
+  $('hint').className = on ? 'listening' : '';
+  $('hint').textContent = on ? '正在听，再点一次麦克风结束。识别的文字可以修改，不会自动发送。'
+    : S.room.mode === 'auto' && active > 1 && S.room.maxTurns > 1 ? `预计 1 到 ${S.room.maxTurns} 次 AI 发言，简单问题 1 次。用 @ 指定成员时只由它回答` : '预计 1 次 AI 发言';
 }
 
 function renderStatus() { renderHeader(); renderTrack(); renderMembers(); }
@@ -303,12 +358,13 @@ async function openRoom(id, { keepScroll = false } = {}) {
   const data = await api('GET', `/rooms/${id}`);
   if (ticket !== opening) return; // another room was opened meanwhile
   if (S.room?.id !== id) {
+    endVoice();
     drafts.set(S.room?.id, input.value);
     input.value = drafts.get(id) ?? '';
-    composed();
     $('rooms').classList.remove('open');
   }
   Object.assign(S, data, { more: data.messages.length === PAGE });
+  composed();
   S.unread.delete(id);
   localStorage.setItem('room', id);
   following(renderAll, !keepScroll);
@@ -329,7 +385,7 @@ async function loadRooms() {
 
 async function loadAdapters(force = false) {
   S.adapters = await api('GET', `/adapters${force ? '?force' : ''}`);
-  renderMembers(); renderTrack(); renderUsage();
+  renderMembers(); renderTrack(); renderUsage(); renderEmpty();
 }
 
 const handlers = {
@@ -387,6 +443,109 @@ function connect() {
   });
 }
 
+// ---- Voice ----
+
+let voice = null; // the recognition in progress
+let localVoice = false;
+if (voiceSupported) voiceIsLocal().then((yes) => { localVoice = yes; });
+
+function renderMic() {
+  const label = !voiceSupported ? '这个浏览器不支持语音输入，请用 Edge 打开' : voice ? '结束语音输入' : '语音输入';
+  $('mic').title = label;
+  $('mic').setAttribute('aria-label', label);
+  $('mic').setAttribute('aria-pressed', !!voice);
+  $('box').classList.toggle('listening', !!voice);
+  if (S.room) renderHint();
+}
+/** Drops the recognition, so late words can't land in a sent or other message. */
+function endVoice() {
+  if (!voice) return;
+  const v = voice;
+  voice = null;
+  v.cancel();
+  renderMic();
+}
+$('mic').onclick = attempt(async () => {
+  if (!voiceSupported) return toast('这个浏览器不支持语音输入，请用 Microsoft Edge 打开 AI Boardroom。');
+  if (voice) return voice.stop();
+  if (!localVoice && localStorage.getItem('voice-ok') !== '1') {
+    const ok = await confirmed('使用语音输入？', '你点麦克风后说的话，会由浏览器发给它的在线语音服务转成文字（Edge 是微软，Chrome 是谷歌）。免费，不用 Claude 额度。AI Boardroom 不保存录音，再点一次麦克风就停止。', '开始使用', false);
+    if (!ok) return;
+    localStorage.setItem('voice-ok', '1');
+  }
+  // The words go where the cursor is, between the text already there.
+  const before = input.value.slice(0, input.selectionStart);
+  const after = input.value.slice(input.selectionEnd);
+  const mine = listen({
+    local: localVoice,
+    onText: (text) => {
+      if (voice !== mine) return;
+      input.value = before + text + after;
+      input.setSelectionRange(before.length + text.length, before.length + text.length);
+      composed();
+    },
+    onEnd: (message) => {
+      if (voice !== mine) return;
+      voice = null;
+      renderMic();
+      input.focus();
+      if (message) toast(message);
+    },
+  });
+  voice = mine;
+  renderMic();
+  input.focus();
+});
+
+// ---- Files ----
+
+const waitingFiles = new Map(); // roomId -> files picked but not sent
+const attached = () => waitingFiles.get(S.room?.id) ?? [];
+
+function renderAttached() {
+  $('attached').hidden = !attached().length;
+  $('attached').replaceChildren(...attached().map((f) => {
+    const remove = el('button', { type: 'button', title: '移除', onclick: attempt(async () => {
+      waitingFiles.set(S.room.id, attached().filter((x) => x !== f));
+      f.removed = true;
+      composed();
+      if (f.id) await api('DELETE', `/files/${f.id}`);
+    }) }, icon('close'));
+    remove.setAttribute('aria-label', `移除 ${f.name}`);
+    return fileChip(f, remove);
+  }));
+}
+const addFiles = attempt(async (list) => {
+  const roomId = S.room.id;
+  const picked = [...list];
+  if (attached().length + picked.length > 10) throw new Error('一次最多发 10 个文件');
+  await Promise.all(picked.map(async (blob) => {
+    const f = { name: blob.name };
+    waitingFiles.set(roomId, [...(waitingFiles.get(roomId) ?? []), f]);
+    composed();
+    try {
+      if (blob.size > 10_000_000) throw new Error(`“${blob.name}”超过 10 MB`);
+      const res = await fetch(`/api/rooms/${roomId}/files?name=${encodeURIComponent(blob.name)}`, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: blob });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      Object.assign(f, data);
+      if (f.removed) await api('DELETE', `/files/${f.id}`);
+    } catch (e) {
+      waitingFiles.set(roomId, waitingFiles.get(roomId).filter((x) => x !== f));
+      toast(e instanceof TypeError ? '上传失败，请再试一次' : e.message);
+    }
+    composed();
+  }));
+});
+$('attach').onclick = () => $('file').click();
+$('file').onchange = () => { addFiles($('file').files); $('file').value = ''; };
+document.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); $('chat').classList.add('dropping'); } });
+document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) $('chat').classList.remove('dropping'); });
+document.addEventListener('drop', (e) => {
+  $('chat').classList.remove('dropping');
+  if (e.dataTransfer.files.length) { e.preventDefault(); addFiles(e.dataTransfer.files); }
+});
+
 // ---- Composer ----
 
 const input = $('input');
@@ -397,7 +556,9 @@ let choice = 0;
 function composed() {
   input.style.height = 'auto';
   input.style.height = `${input.scrollHeight}px`;
-  $('send').disabled = !input.value.trim();
+  const files = attached();
+  $('send').disabled = !(input.value.trim() || files.length) || files.some((f) => !f.id);
+  if (S.room) renderAttached();
 }
 const mentionQuery = () => input.value.slice(0, input.selectionStart).match(/@([^\s@]*)$/)?.[1];
 
@@ -408,7 +569,7 @@ function updateMenu() {
   choice = Math.min(choice, Math.max(0, options.length - 1));
   menu.hidden = !options.length;
   menu.replaceChildren(...options.map((n, i) => {
-    const li = el('li', { onmousedown: (e) => { e.preventDefault(); pick(n); } }, avatar(n, { small: true }), n);
+    const li = el('li', { onmousedown: (e) => { e.preventDefault(); pick(n); } }, n === '所有人' ? group(S.members.filter((m) => m.enabled)) : avatar(n, { size: 30 }), n);
     li.dataset.name = n;
     li.setAttribute('role', 'option');
     li.setAttribute('aria-selected', i === choice);
@@ -422,7 +583,9 @@ function pick(name) {
   updateMenu(); composed();
 }
 
-input.addEventListener('input', () => { choice = 0; composed(); updateMenu(); });
+// Typing while listening ends it: the two would overwrite each other.
+input.addEventListener('input', () => { endVoice(); choice = 0; composed(); updateMenu(); });
+input.addEventListener('paste', (e) => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles(e.clipboardData.files); } });
 input.addEventListener('blur', () => { menu.hidden = true; });
 input.addEventListener('keydown', (e) => {
   if (e.isComposing) return; // Enter confirms a Chinese input-method choice
@@ -436,14 +599,18 @@ input.addEventListener('keydown', (e) => {
 });
 $('composer').addEventListener('submit', attempt(async (e) => {
   e.preventDefault();
-  const text = input.value.trim();
-  if (!text) return;
+  if ($('send').disabled) return;
   const roomId = S.room.id;
+  const files = attached();
+  const text = input.value.trim() || '请看看这些文件，告诉我重点和问题。';
+  waitingFiles.delete(roomId);
+  endVoice();
   input.value = '';
   composed();
-  S.messages.push({ authorType: 'user', authorName: '用户', text, status: 'sending', createdAt: Date.now() });
+  S.messages.push({ authorType: 'user', authorName: '用户', text, files, status: 'sending', createdAt: Date.now() });
   following(renderMessages, true);
-  try { await roomApi('messages', { text }); } catch (error) {
+  try { await roomApi('messages', { text, fileIds: files.map((f) => f.id) }); } catch (error) {
+    waitingFiles.set(roomId, files);
     if (S.room.id === roomId) {
       S.messages = S.messages.filter((m) => m.status !== 'sending');
       renderMessages();
@@ -479,30 +646,31 @@ function openForm(dialog, save) {
   };
   dialog.showModal();
 }
-function confirmed(message, yes) {
+function confirmed(title, message, yes, danger = true) {
+  $('confirm-title').textContent = title;
   $('confirm-text').textContent = message;
   $('confirm-yes').textContent = yes;
+  $('confirm-yes').className = danger ? 'danger' : 'primary';
   const d = $('confirm-dialog');
   d.returnValue = 'no';
   d.showModal();
   return new Promise((resolve) => d.addEventListener('close', () => resolve(d.returnValue === 'yes'), { once: true }));
 }
 
-$('new-room').onclick = () => {
-  $('teams').replaceChildren(...S.teams.map((t) => el('button', { type: 'button', onclick: attempt(async () => {
-    $('new-dialog').close();
-    await openRoom((await api('POST', '/rooms', { team: t.id })).id);
-    input.focus();
-  }) }, el('b', { textContent: t.label }), el('span', { textContent: t.description }))));
-  $('new-dialog').showModal();
-};
+$('new-room').onclick = attempt(async () => {
+  const blank = S.rooms.find((r) => !r.preview && r.autoName); // reuse an unused one
+  await openRoom((blank ?? await api('POST', '/rooms', {})).id);
+  input.focus();
+});
+$('room-menu').addEventListener('click', (e) => { if (e.target.closest('div')) $('room-menu').open = false; });
+document.addEventListener('click', (e) => { if (!$('room-menu').contains(e.target)) $('room-menu').open = false; });
 $('rename-room').onclick = () => {
   $('room-dialog-name').value = S.room.name;
   openForm($('room-dialog'), () => api('PATCH', `/rooms/${S.room.id}`, { name: $('room-dialog-name').value }));
 };
 $('delete-room').onclick = attempt(async () => {
   const { id, name } = S.room;
-  if (await confirmed(`删除聊天室“${name}”和其中全部聊天记录？删除后无法恢复。`, '删除')) await api('DELETE', `/rooms/${id}`);
+  if (await confirmed('删除聊天室？', `“${name}”和其中全部聊天记录会被删除，无法恢复。`, '删除')) await api('DELETE', `/rooms/${id}`);
 });
 
 function fillModels(selected) {
@@ -515,8 +683,6 @@ $('member-adapter').onchange = () => fillModels();
 function editMember(m) {
   $('member-dialog-title').textContent = m ? '编辑成员' : '添加成员';
   $('member-name').value = m?.name ?? '';
-  $('member-persona').value = m?.persona ?? '';
-  $('member-host').checked = !!m?.host;
   $('member-enabled').checked = m?.enabled ?? true;
   $('member-enabled-row').hidden = !m;
   $('member-adapter').replaceChildren(...S.adapters.map((a) => el('option', { value: a.id, textContent: a.label })));
@@ -526,10 +692,10 @@ function editMember(m) {
   $('member-delete').hidden = !m;
   $('member-delete').onclick = attempt(async () => {
     $('member-dialog').close();
-    if (await confirmed(`把“${m.name}”移出这个聊天室？它说过的话会保留。`, '移除')) await api('DELETE', `/members/${m.id}`);
+    if (await confirmed(`移除${m.name}？`, '它会离开这个聊天室，说过的话会保留。', '移除')) await api('DELETE', `/members/${m.id}`);
   });
   openForm($('member-dialog'), () => {
-    const body = { name: $('member-name').value, model: $('member-model').value, persona: $('member-persona').value, host: $('member-host').checked, enabled: $('member-enabled').checked };
+    const body = { name: $('member-name').value, model: $('member-model').value, enabled: $('member-enabled').checked };
     return m ? api('PATCH', `/members/${m.id}`, body) : api('POST', `/rooms/${S.room.id}/members`, { ...body, adapter: $('member-adapter').value });
   });
 }
@@ -539,9 +705,27 @@ const saveRoom = attempt(async (patch) => { Object.assign(S.room, await api('PAT
 $('mode').onchange = (e) => saveRoom({ mode: e.target.value });
 $('turns-less').onclick = () => saveRoom({ maxTurns: S.room.maxTurns - 1 });
 $('turns-more').onclick = () => saveRoom({ maxTurns: S.room.maxTurns + 1 });
-$('refresh').onclick = attempt(() => loadAdapters(true));
+setInterval(attempt(() => loadAdapters()), 5 * 60_000); // notices when a quota is back
 $('toggle-side').onclick = () => $('app').classList.toggle('no-side');
 $('toggle-rooms').onclick = () => $('rooms').classList.toggle('open');
+const THEMES = { auto: '跟随系统', light: '浅色', dark: '深色' };
+function renderTheme() {
+  const t = document.documentElement.dataset.theme;
+  $('theme').replaceChildren(icon(t));
+  $('theme').title = `外观：${THEMES[t]}`;
+  $('theme').setAttribute('aria-label', $('theme').title);
+}
+$('theme').onclick = () => {
+  const all = Object.keys(THEMES);
+  const next = all[(all.indexOf(document.documentElement.dataset.theme) + 1) % all.length];
+  document.documentElement.dataset.theme = next;
+  localStorage.setItem('theme', next);
+  renderTheme();
+  toast(`外观：${THEMES[next]}`);
+};
+renderTheme();
+renderMic();
+
 // On a narrow window the panel covers the chat, so it starts closed there.
 const narrow = matchMedia('(max-width: 1080px)');
 const fitSide = () => $('app').classList.toggle('no-side', narrow.matches);
@@ -549,7 +733,6 @@ narrow.addEventListener('change', fitSide);
 fitSide();
 
 attempt(async () => {
-  S.teams = await api('GET', '/teams');
   await loadRooms(); // show the chat first; checking the sign-in takes a moment
   connect();
   input.focus();

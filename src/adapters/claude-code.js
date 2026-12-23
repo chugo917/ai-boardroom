@@ -3,6 +3,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { AdapterError } from './base.js';
+import { lines } from './lines.js';
 
 const STATUS_TTL_MS = 5 * 60_000;
 const SILENCE_LIMIT_MS = 3 * 60_000;
@@ -27,21 +28,6 @@ export function findClaude(env = process.env) {
 export function subscriptionEnv(env = process.env) {
   return Object.fromEntries(Object.entries(env).filter(([k]) =>
     !/^(ANTHROPIC|CLAUDE)/i.test(k) || k.toUpperCase() === 'CLAUDE_CONFIG_DIR'));
-}
-
-function lines(stream, onLine) {
-  let buf = '';
-  stream.setEncoding('utf8');
-  stream.on('data', (chunk) => {
-    buf += chunk;
-    let i;
-    while ((i = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, i).trim();
-      buf = buf.slice(i + 1);
-      if (line) onLine(line);
-    }
-  });
-  stream.on('end', () => { if (buf.trim()) onLine(buf.trim()); });
 }
 
 export function createClaudeCode({ cwd, exe, exeArgs = [] }) {
@@ -83,6 +69,7 @@ export function createClaudeCode({ cwd, exe, exeArgs = [] }) {
   return {
     id: 'claude-code',
     label: 'Claude（订阅）',
+    company: 'Anthropic',
     models: [{ id: 'sonnet', label: 'Claude Sonnet' }, { id: 'haiku', label: 'Claude Haiku（省额度）' }, { id: 'opus', label: 'Claude Opus（耗额度）' }],
     summaryModel: 'haiku',
 
@@ -106,14 +93,15 @@ export function createClaudeCode({ cwd, exe, exeArgs = [] }) {
       cached = null;
     },
 
-    async generate({ system, prompt, model, signal, onDelta }) {
+    async generate({ system, prompt, files = [], model, signal, onDelta }) {
       const st = await this.status();
       if (st.state !== 'online') throw new AdapterError(st.state, st.detail);
       if (signal?.aborted) throw new AdapterError('aborted', '已中断');
 
       return new Promise((resolve, reject) => {
         // --bare must not be used here: it ignores the subscription login.
-        const p = start(['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+        const input = files.length ? ['--input-format', 'stream-json'] : [];
+        const p = start(['-p', ...input, '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
           '--safe-mode', '--strict-mcp-config', '--tools', '', '--no-session-persistence',
           '--model', model || 'sonnet', '--system-prompt', system]);
         let text = '';
@@ -169,7 +157,13 @@ export function createClaudeCode({ cwd, exe, exeArgs = [] }) {
             tokensOut: u.output_tokens ?? 0,
           });
         });
-        p.stdin.end(prompt);
+        if (!files.length) return p.stdin.end(prompt);
+        const content = files.map(({ mime, data, name }) => ({
+          type: mime === 'application/pdf' ? 'document' : 'image',
+          source: { type: 'base64', media_type: mime, data: data.toString('base64') },
+          ...(mime === 'application/pdf' && { title: name }),
+        }));
+        p.stdin.end(`${JSON.stringify({ type: 'user', message: { role: 'user', content: [...content, { type: 'text', text: prompt }] } })}\n`);
       });
     },
   };

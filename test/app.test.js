@@ -4,11 +4,15 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { deflateRawSync } from 'node:zlib';
 import { AdapterError } from '../src/adapters/base.js';
 import { createClaudeCode, subscriptionEnv } from '../src/adapters/claude-code.js';
 import { createSimulated } from '../src/adapters/simulated.js';
+import { chatgptEnv, createCodexCli } from '../src/adapters/codex-cli.js';
 import { KEEP_RECENT } from '../src/context.js';
 import { Engine, findMentions } from '../src/engine.js';
+import { readUpload } from '../src/files.js';
+import { parsePlan } from '../src/plan.js';
 import { createApp } from '../src/server.js';
 import { Store } from '../src/store.js';
 
@@ -32,10 +36,12 @@ function setup({ names = ['甲', '乙'], mode = 'auto', behave } = {}) {
   store.updateRoom(room.id, { mode });
   const members = names.map((name) => store.addMember(room.id, { name, adapter: 'fake', model: 'x' }));
   const said = () => store.messages(room.id).filter((m) => m.authorType === 'ai').map((m) => m.authorName);
-  return { store, engine, room, members, calls, said };
+  const tasks = () => store.messages(room.id).filter((m) => m.authorType === 'ai');
+  return { store, engine, room, members, calls, said, tasks };
 }
 const untilAborted = (signal) => new Promise((_, reject) =>
   signal.addEventListener('abort', () => reject(new AdapterError('aborted', 'x'))));
+const plan = (...steps) => `<plan>${JSON.stringify(steps.map(([who, doing, check, files]) => ({ who, do: doing, check, files })))}</plan>\n正文`;
 const tick = () => new Promise((r) => setTimeout(r, 10));
 
 test('mentions: order, longest name, everyone', () => {
@@ -45,15 +51,51 @@ test('mentions: order, longest name, everyone', () => {
   assert.equal(findMentions('没有点名', ms).length, 0);
 });
 
-test('auto mode alternates and stops at 3 turns; the last one concludes', async () => {
-  const t = setup();
-  t.engine.userMessage(t.room.id, '讨论一下');
+test('a task: the first AI splits it, and one who did no work checks it', async () => {
+  const seen = [];
+  const t = setup({ names: ['甲', '乙', '丙'], behave: (_, n) => (n === 1 ? plan(['甲', '写大纲'], ['乙', '算成本'], ['丙', '查漏洞', true]) : undefined) });
+  t.engine.emit = (e) => { if (e.type === 'delta') seen.push(e.text); };
+  t.engine.userMessage(t.room.id, '帮我做一个方案');
   await t.engine.idle(t.room.id);
-  assert.deepEqual(t.said(), ['甲', '乙', '甲']);
-  assert.match(t.calls[2].prompt, /结论/);
-  assert.equal(t.store.messages(t.room.id).at(-1).kind, 'conclusion');
-  assert.doesNotMatch(t.calls[1].prompt, /结论/);
+  assert.deepEqual(t.said(), ['甲', '乙', '丙']);
+  const [first, , last] = t.tasks();
+  assert.equal(first.text, '正文');
+  assert.deepEqual(first.plan.map((s) => [s.name, s.do, s.check]), [['甲', '写大纲', false], ['乙', '算成本', false], ['丙', '查漏洞', true]]);
+  assert.equal(last.kind, 'conclusion');
+  assert.match(t.calls[1].prompt, /第 2 项：算成本/);
+  assert.match(t.calls[2].prompt, /独立检查，重点：查漏洞/);
+  assert.doesNotMatch(seen.join(''), /plan/);
   assert.equal(t.engine.snapshot(t.room.id).run, null);
+});
+
+test('a simple request costs one turn', async () => {
+  for (const reply of ['直接回答', plan(['甲', '回答']), '<plan>[坏的]</plan>正文']) {
+    const t = setup({ behave: () => reply });
+    t.engine.userMessage(t.room.id, '你好');
+    await t.engine.idle(t.room.id);
+    assert.equal(t.calls.length, 1);
+    assert.doesNotMatch(t.tasks()[0].text, /plan/);
+  }
+});
+
+test('plans are held to the limit and to an independent check', () => {
+  const team = ['甲', '乙', '丙'].map((name, i) => ({ id: i + 1, name }));
+  const ids = (steps, limit) => parsePlan(plan(...steps), { team, first: team[0], limit })?.map((s) => [s.memberId, s.check]);
+  assert.deepEqual(ids([['甲', 'a'], ['乙', 'b'], ['丙', 'c'], ['乙', 'd', true]], 3), [[1, false], [2, false], [3, true]]);
+  assert.deepEqual(ids([['甲', 'a'], ['甲', 'b', true]], 3), [[1, false], [2, true]]); // not by the author
+  assert.deepEqual(ids([['甲', 'a'], ['路人', 'b']], 3), [[1, false]]);
+  assert.deepEqual(ids([['甲', 'a'], ['乙', 'b']], 2), [[1, false], [2, true]]);
+  assert.equal(ids([], 3), undefined);
+});
+
+test('a check goes to someone other than the last author', async () => {
+  const t = setup({ mode: 'manual' });
+  t.engine.userMessage(t.room.id, '问题');
+  await t.engine.idle(t.room.id);
+  t.engine.check(t.room.id);
+  await t.engine.idle(t.room.id);
+  assert.deepEqual(t.said(), ['甲', '乙']);
+  assert.equal(t.tasks()[1].kind, 'conclusion');
 });
 
 test('manual mode: one real AI answers, or the named one', async () => {
@@ -69,55 +111,35 @@ test('manual mode: one real AI answers, or the named one', async () => {
   assert.deepEqual(t.said(), ['乙', '丙']);
 });
 
-test('the host stays out of the debate and concludes', async () => {
-  const t = setup({ names: ['甲', '主持', '乙'] });
-  t.store.updateMember(t.members[1].id, { host: true });
-  t.store.updateRoom(t.room.id, { maxTurns: 4 });
-  t.engine.userMessage(t.room.id, '讨论');
-  await t.engine.idle(t.room.id);
-  assert.deepEqual(t.said(), ['甲', '乙', '甲', '主持']);
-  t.engine.conclude(t.room.id);
-  await t.engine.idle(t.room.id);
-  assert.equal(t.said().at(-1), '主持');
-  t.store.updateRoom(t.room.id, { mode: 'manual' });
-  t.engine.userMessage(t.room.id, '再问一句');
-  await t.engine.idle(t.room.id);
-  assert.equal(t.said().at(-1), '甲');
-});
-
 test('databases from the first version are upgraded', () => {
   const file = path.join(mkdtempSync(path.join(tmpdir(), 'boardroom-')), 'old.db');
   const old = new Store(file);
   const room = old.createRoom('旧');
   old.addMember(room.id, { name: '甲', adapter: 'fake' });
-  old.db.exec('ALTER TABLE rooms DROP COLUMN auto_name; ALTER TABLE members DROP COLUMN host; ALTER TABLE messages DROP COLUMN kind');
+  old.db.exec('ALTER TABLE rooms DROP COLUMN auto_name; ALTER TABLE members DROP COLUMN persona; ALTER TABLE messages DROP COLUMN kind; ALTER TABLE messages DROP COLUMN plan');
   old.close();
   const store = new Store(file);
-  assert.equal(store.members(room.id)[0].host, false);
+  assert.equal(store.members(room.id)[0].name, '甲');
   assert.equal(store.addMessage(room.id, { authorType: 'user', authorName: '用户', text: 'x' }).kind, '');
   store.close();
 });
 
-test('an AI can hand over to another AI with @', async () => {
-  const t = setup({ names: ['甲', '乙', '丙'], behave: (_, n) => (n === 1 ? '@丙 你怎么看' : undefined) });
-  t.engine.userMessage(t.room.id, '开始');
-  await t.engine.idle(t.room.id);
-  assert.deepEqual(t.said().slice(0, 2), ['甲', '丙']);
-});
-
 test('pause stops the reply, resume takes the turn again', async () => {
-  const t = setup({ behave: (req, n) => { if (n === 1) { req.onDelta('说到一半'); return untilAborted(req.signal); } } });
+  const t = setup({ behave: (req, n) => {
+    if (n === 1) return plan(['甲', 'a'], ['乙', 'b', true]);
+    if (n === 2) { req.onDelta('说到一半'); return untilAborted(req.signal); }
+  } });
   t.engine.userMessage(t.room.id, '开始');
   await tick();
   assert.equal(t.engine.snapshot(t.room.id).live.phase, 'replying');
   t.engine.pause(t.room.id);
   await t.engine.idle(t.room.id);
-  assert.deepEqual(t.engine.snapshot(t.room.id).run, { paused: true, remaining: 3, total: 3, spoken: [] });
+  const { run } = t.engine.snapshot(t.room.id);
+  assert.deepEqual([run.paused, run.index, run.steps.length], [true, 1, 2]);
   t.engine.resume(t.room.id);
   await t.engine.idle(t.room.id);
-  const ai = t.store.messages(t.room.id).filter((m) => m.authorType === 'ai');
-  assert.deepEqual(ai.map((m) => m.status), ['done', 'done', 'done']);
-  assert.doesNotMatch(t.calls[1].prompt, /说到一半/);
+  assert.deepEqual(t.tasks().map((m) => [m.authorName, m.status]), [['甲', 'done'], ['乙', 'done']]);
+  assert.doesNotMatch(t.calls[2].prompt, /说到一半/);
 });
 
 test('a new user message replaces the running discussion', async () => {
@@ -129,17 +151,58 @@ test('a new user message replaces the running discussion', async () => {
   assert.ok(t.said().length <= 2);
 });
 
-test('a failing member is reported and skipped', async () => {
+test('someone else takes over from a member that fails', async () => {
   const t = setup({ behave: (_, n) => { if (n === 1) throw new AdapterError('limited', '额度已用完'); } });
   t.engine.userMessage(t.room.id, '开始');
   await t.engine.idle(t.room.id);
-  assert.deepEqual(t.said(), ['乙', '乙']);
+  assert.deepEqual(t.said(), ['乙']);
   assert.ok(t.store.messages(t.room.id).some((m) => m.authorType === 'system' && m.text.includes('额度已用完')));
+});
+
+test('if every member fails, the work stops', async () => {
+  const t = setup({ behave: () => { throw new AdapterError('failed', '坏了'); } });
+  t.engine.userMessage(t.room.id, '开始');
+  await t.engine.idle(t.room.id);
+  assert.equal(t.calls.length, 2);
+  assert.equal(t.engine.snapshot(t.room.id).run, null);
+});
+
+test('files go only to the members that need them', async () => {
+  const t = setup({ names: ['甲', '乙', '丙'], behave: (_, n) => (n === 1 ? plan(['甲', 'a'], ['乙', 'b', false, ['表.csv']], ['丙', 'c', true]) : undefined) });
+  const a = t.store.addFile(t.room.id, { name: '表.csv', mime: 'text/plain', text: '机密数字' });
+  const b = t.store.addFile(t.room.id, { name: '图.png', mime: 'image/png', data: Buffer.from('x') });
+  t.engine.userMessage(t.room.id, '看看', [a.id, b.id]);
+  await t.engine.idle(t.room.id);
+  assert.deepEqual(t.calls.map((c) => c.prompt.includes('机密数字')), [true, true, false]);
+  assert.deepEqual(t.calls.map((c) => c.files.length), [1, 0, 0]);
+  assert.match(t.calls[2].prompt, /没有发给你：表.csv、图.png/);
+  t.store.updateRoom(t.room.id, { mode: 'manual' });
+  t.engine.userMessage(t.room.id, '今天天气如何');
+  await t.engine.idle(t.room.id);
+  assert.doesNotMatch(t.calls.at(-1).prompt, /机密数字/);
+  t.engine.userMessage(t.room.id, '表里第一行是什么');
+  await t.engine.idle(t.room.id);
+  assert.match(t.calls.at(-1).prompt, /机密数字/);
+});
+
+test('uploads: text encodings, Word files and refusals', () => {
+  assert.equal(readUpload('C:\\x\\a.txt', Buffer.from('你好')).text, '你好');
+  assert.equal(readUpload('a.txt', Buffer.from([0xc4, 0xe3, 0xba, 0xc3])).text, '你好'); // GBK
+  const xml = Buffer.from('<w:p><w:r><w:t>甲 &amp; 乙</w:t></w:r></w:p><w:p><w:t>第二段</w:t></w:p>');
+  const name = Buffer.from('word/document.xml');
+  const body = deflateRawSync(xml);
+  const local = Buffer.alloc(30); local.writeUInt16LE(name.length, 26);
+  const central = Buffer.alloc(46); central.writeUInt16LE(8, 10); central.writeUInt32LE(body.length, 20); central.writeUInt16LE(name.length, 28);
+  const end = Buffer.alloc(22); end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(1, 10); end.writeUInt32LE(30 + name.length + body.length, 16);
+  assert.equal(readUpload('a.docx', Buffer.concat([local, name, body, central, name, end])).text, '甲 & 乙\n第二段');
+  for (const [n, data] of [['a.xlsx', 'x'], ['a.exe', 'MZ\0\0'], ['a.pdf', 'not'], ['a.docx', 'broken file, not a zip'], ['a.txt', '']]) {
+    assert.throws(() => readUpload(n, Buffer.from(data)), { name: 'Error' }, n);
+  }
 });
 
 test('old messages are summarised and not sent again', async () => {
   const t = setup({ mode: 'manual' });
-  for (let i = 1; i <= 20; i++) t.engine.userMessage(t.room.id, `旧消息${i}号`);
+  for (let i = 1; i <= 20; i++) t.store.addMessage(t.room.id, { authorType: 'user', authorName: '用户', text: `旧消息${i}号` });
   t.engine.speak(t.room.id, t.members[0].id);
   await t.engine.idle(t.room.id);
   const [summary, reply] = t.calls;
@@ -202,6 +265,64 @@ test('claude: refuses API-key billing and non-subscription logins', async () => 
   await assert.rejects(ask(console_), { code: 'offline' });
 });
 
+test('claude: files are sent as content blocks', async () => {
+  const a = fakeClaude('files', `
+    let s = ''; process.stdin.on('data', (d) => { s += d; }).on('end', () => {
+      const c = JSON.parse(s).message.content;
+      out({ type: 'result', is_error: false, result: c.map((x) => x.type).join() + process.argv.includes('--input-format') }); });`);
+  const r = await ask(a, { files: [{ name: 'a.pdf', mime: 'application/pdf', data: Buffer.from('x') }, { name: 'b.png', mime: 'image/png', data: Buffer.from('x') }] });
+  assert.equal(r.text, 'document,image,texttrue');
+});
+
+// A stand-in for `codex app-server`.
+function fakeCodex(name, { account = { type: 'chatgpt', planType: 'plus' }, used = 10, turn = '' } = {}) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'boardroom-'));
+  const file = path.join(dir, `${name}.mjs`);
+  writeFileSync(file, `
+    import { createInterface } from 'node:readline';
+    const out = (m) => console.log(JSON.stringify(m));
+    const window = (m, p) => ({ windowDurationMins: m, usedPercent: p, resetsAt: Math.floor(Date.now() / 1000) + 600 });
+    createInterface({ input: process.stdin }).on('line', (l) => {
+      const { id, method, params } = JSON.parse(l);
+      const ok = (result) => out({ id, result });
+      if (method === 'initialize') ok({});
+      if (method === 'account/read') ok({ account: ${JSON.stringify(account)} });
+      if (method === 'account/rateLimits/read') ok({ ordinaryUsageAllowed: ${used < 100}, rateLimits: { primary: window(300, 0), secondary: window(10080, ${used}) } });
+      if (method === 'model/list') ok({ data: [{ id: 'g', displayName: 'G' }] });
+      if (method === 'thread/start') ok({ thread: { id: params.approvalPolicy + params.sandbox } });
+      if (method === 'turn/start') { ok({}); ${turn} }
+    });`);
+  return createCodexCli({ cwd: dir, exe: process.execPath, exeArgs: [file] });
+}
+
+test('codex: streams text from a ChatGPT plan', async () => {
+  const a = fakeCodex('ok', { turn: `
+    for (const delta of ['你', '好']) out({ method: 'item/agentMessage/delta', params: { delta } });
+    out({ method: 'thread/tokenUsage/updated', params: { tokenUsage: { total: { inputTokens: 7, outputTokens: 3 } } } });
+    out({ method: 'item/completed', params: { item: { type: 'agentMessage', text: '你好' } } });
+    out({ method: 'turn/completed', params: { turn: { status: 'completed' } } });` });
+  assert.equal((await a.status()).state, 'online');
+  assert.deepEqual(a.models.map((m) => m.id), ['default', 'g']);
+  let streamed = '';
+  assert.deepEqual(await ask(a, { onDelta: (t) => { streamed += t; } }), { text: '你好', tokensIn: 7, tokensOut: 3 });
+  assert.equal(streamed, '你好');
+});
+
+test('codex: used-up quota, API keys and pause', async () => {
+  const full = fakeCodex('full', { used: 100 });
+  const st = await full.status();
+  assert.equal(st.state, 'limited');
+  assert.ok(st.resetsAt > Date.now());
+  await assert.rejects(ask(full), { code: 'limited' });
+  assert.equal((await fakeCodex('key', { account: { type: 'apiKey' } }).status()).state, 'offline');
+  assert.deepEqual(chatgptEnv({ OPENAI_API_KEY: 'x', Path: 'p' }), { Path: 'p' });
+  const c = new AbortController();
+  const slow = fakeCodex('slow');
+  await slow.status();
+  setTimeout(() => c.abort(), 300);
+  await assert.rejects(ask(slow, { signal: c.signal }), { code: 'aborted' });
+});
+
 test('claude: abort ends the process', async () => {
   const a = fakeClaude('slow', 'setInterval(() => {}, 1000);');
   const c = new AbortController();
@@ -223,10 +344,11 @@ test('http: full flow, validation and foreign origins', async (t) => {
   const room = await (await call('POST', '/rooms', { name: '房间' })).json();
   assert.equal(room.maxTurns, 3);
   const members = await (await call('GET', `/rooms/${room.id}`)).json();
-  assert.deepEqual(members.members.map((m) => m.host), [false, false, true]);
+  assert.deepEqual(members.members.map((m) => m.name), ['Claude-A', 'Claude-B']); // no Codex here
+  assert.equal(room.mode, 'auto');
   await call('POST', `/rooms/${room.id}/members`, { name: '模拟评审', adapter: 'simulated' });
-  const unnamed = await (await call('POST', '/rooms', { team: 'solo' })).json();
-  engine.userMessage(unnamed.id, '@Claude 帮我想个名字\n第二行');
+  const unnamed = await (await call('POST', '/rooms', {})).json();
+  engine.userMessage(unnamed.id, '@Claude-A 帮我想个名字\n第二行');
   await engine.idle(unnamed.id);
   assert.equal(store.room(unnamed.id).name, '帮我想个名字');
   store.deleteRoom(unnamed.id);
@@ -235,6 +357,17 @@ test('http: full flow, validation and foreign origins', async (t) => {
   const data = await (await call('GET', `/rooms/${room.id}`)).json();
   assert.deepEqual(data.messages.map((m) => m.authorName), ['用户', '模拟评审']);
   assert.equal(data.messages[1].model, '固定台词');
+
+  const upload = (name, body, type = 'application/octet-stream') => fetch(`http://127.0.0.1:${port}/api/rooms/${room.id}/files?name=${encodeURIComponent(name)}`, { method: 'POST', headers: { 'content-type': type }, body });
+  const file = await (await upload('笔记.txt', '内容')).json();
+  assert.equal(file.name, '笔记.txt');
+  assert.equal((await upload('a.xlsx', 'x')).status, 400);
+  assert.equal((await upload('a.txt', 'x', 'text/plain')).status, 415);
+  assert.equal((await upload('a.txt', 'x'.repeat(10_000_001))).status, 413);
+  await call('POST', `/rooms/${room.id}/messages`, { text: '@模拟评审 看文件', fileIds: [file.id] });
+  await engine.idle(room.id);
+  assert.equal(store.messages(room.id).findLast((m) => m.authorType === 'user').files[0].name, '笔记.txt');
+  assert.equal((await call('DELETE', `/files/${file.id}`, {})).status, 404); // already sent
 
   assert.equal((await call('PATCH', `/rooms/${room.id}`, { maxTurns: 0 })).status, 400);
   assert.equal((await call('POST', `/rooms/${room.id}/messages`, { text: ' ' })).status, 400);

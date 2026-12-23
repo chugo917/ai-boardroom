@@ -4,20 +4,25 @@
 
 ## 说明
 
+- “分工合作”：第一位 AI 决定怎么分工并先做自己的部分，最后由没参与的成员独立检查并交付。简单问题只用 1 次发言。
+- AI 只在聊天里产出文字，不能改动电脑上的文件。
 - Claude 通过官方 Claude Code 命令行调用，使用 Claude 订阅额度。检测到 API key 或非订阅登录时会拒绝调用。
-- 聊天记录保存在 `data/boardroom.db`，不会提交到 Git。发给 Claude 的内容是摘要加最近的消息，不是完整历史。
+- GPT 通过官方 Codex 程序（`codex app-server`）调用，使用 ChatGPT 会员的 Codex 额度，不用 API key，额度用完时停止。需要先在 Codex 桌面版登录。
+- 聊天记录保存在 `data/boardroom.db`，不会提交到 Git。发给 AI 的内容是摘要加最近的消息，不是完整历史。
+- 可以上传 PDF、Word（docx）、图片和文本文件，每个最大 10 MB。内容只发给需要的成员。
+- 语音输入使用浏览器自带的识别，声音会发给浏览器厂商（Edge 是微软）。应用不保存录音。
 - “模拟成员”只说固定台词，不用额度。
-- Codex 接口在 `src/adapters/codex-cli.js` 中预留，尚未接入。
 
 ## 结构
 
 | 文件 | 作用 |
 | --- | --- |
 | `src/server.js` | 本机网页服务和接口 |
-| `src/engine.js` | 谁发言、发言几次、暂停和继续 |
+| `src/engine.js` | 谁发言、暂停和继续 |
+| `src/plan.js` | AI 分工的格式和规则 |
 | `src/context.js` | 组织发给 AI 的内容和摘要 |
+| `src/files.js` | 读取上传的文件 |
 | `src/store.js` | SQLite 存储 |
-| `src/teams.js` | 新聊天室的现成阵容和角色说明 |
 | `src/adapters/` | 各种 AI 的接入，新模型加在这里 |
 | `public/` | 界面 |
 
