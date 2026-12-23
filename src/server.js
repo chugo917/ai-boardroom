@@ -1,0 +1,233 @@
+import { spawn } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createAdapters } from './adapters/index.js';
+import { Engine } from './engine.js';
+import { Store } from './store.js';
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ASSETS = {
+  '/': ['index.html', 'text/html'],
+  '/app.js': ['app.js', 'text/javascript'],
+  '/style.css': ['style.css', 'text/css'],
+};
+
+class HttpError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+const bad = (message) => { throw new HttpError(400, message); };
+
+function text(value, label, max, { required = true } = {}) {
+  if (typeof value !== 'string') bad(`${label}格式不对`);
+  const t = value.trim();
+  if (required && !t) bad(`${label}不能为空`);
+  if (t.length > max) bad(`${label}不能超过 ${max} 字`);
+  return t;
+}
+
+export function createApp({ store, adapters }) {
+  const clients = new Set();
+  const emit = (event) => { for (const c of clients) c.write(`data: ${JSON.stringify(event)}\n\n`); };
+  const engine = new Engine({ store, adapters, emit });
+
+  const needRoom = (id) => store.room(Number(id)) ?? (() => { throw new HttpError(404, '聊天室不存在'); })();
+  const needMember = (id) => store.member(Number(id)) ?? (() => { throw new HttpError(404, '成员不存在'); })();
+
+  function memberName(value, roomId, exceptId) {
+    const name = text(value, '名字', 20);
+    if (/[\s@]/.test(name)) bad('名字不能包含空格或 @');
+    if (['用户', '系统', '所有人', 'all'].includes(name)) bad('这个名字已被系统使用');
+    if (store.members(roomId).some((m) => m.name === name && m.id !== exceptId)) bad('这个聊天室里已有同名成员');
+    return name;
+  }
+  function memberModel(adapterId, value) {
+    const models = adapters.get(adapterId).models;
+    if (value === undefined || value === '') return models[0].id;
+    return models.some((m) => m.id === value) ? value : bad('不支持这个模型');
+  }
+
+  async function adapterList(force) {
+    return Promise.all([...adapters.values()].map(async (a) => ({
+      id: a.id, label: a.label, models: a.models, canLogin: !!a.login, status: await a.status(force),
+    })));
+  }
+  const roomsChanged = () => emit({ type: 'rooms' });
+  const membersChanged = (roomId) => emit({ type: 'members', roomId });
+
+  const routes = [
+    ['GET', /^\/api\/health$/, () => ({ app: 'ai-boardroom' })],
+    ['GET', /^\/api\/rooms$/, () => store.rooms()],
+    ['GET', /^\/api\/adapters$/, (_, __, query) => adapterList(query.has('force'))],
+    ['POST', /^\/api\/adapters\/([\w-]+)\/login$/, async ([id]) => {
+      const a = adapters.get(id);
+      if (!a?.login) bad('这个成员不支持登录');
+      await a.login();
+      emit({ type: 'adapters' });
+    }],
+
+    ['POST', /^\/api\/rooms$/, (_, body) => {
+      const room = store.createRoom(text(body.name, '聊天室名称', 40));
+      store.addMember(room.id, { name: 'Claude', adapter: 'claude-code', model: 'sonnet', persona: '提出具体、可执行的方案，并回应别人的质疑。' });
+      store.addMember(room.id, { name: '模拟评审', adapter: 'simulated', model: 'script' });
+      roomsChanged();
+      return room;
+    }],
+    ['GET', /^\/api\/rooms\/(\d+)$/, ([id]) => {
+      const room = needRoom(id);
+      return { room, members: store.members(room.id), messages: store.messages(room.id), ...engine.snapshot(room.id) };
+    }],
+    ['PATCH', /^\/api\/rooms\/(\d+)$/, ([id], body) => {
+      const room = needRoom(id);
+      const patch = {};
+      if (body.name !== undefined) patch.name = text(body.name, '聊天室名称', 40);
+      if (body.mode !== undefined) patch.mode = ['manual', 'auto'].includes(body.mode) ? body.mode : bad('讨论模式不对');
+      if (body.maxTurns !== undefined) {
+        patch.maxTurns = Number.isInteger(body.maxTurns) && body.maxTurns >= 1 && body.maxTurns <= 20 ? body.maxTurns : bad('发言次数要在 1 到 20 之间');
+      }
+      const updated = store.updateRoom(room.id, patch);
+      roomsChanged();
+      return updated;
+    }],
+    ['DELETE', /^\/api\/rooms\/(\d+)$/, async ([id]) => {
+      const room = needRoom(id);
+      await engine.stop(room.id);
+      store.deleteRoom(room.id);
+      roomsChanged();
+    }],
+
+    ['GET', /^\/api\/rooms\/(\d+)\/messages$/, ([id], _, query) =>
+      store.messages(needRoom(id).id, { before: Number(query.get('before')) || undefined })],
+    ['POST', /^\/api\/rooms\/(\d+)\/messages$/, ([id], body) => {
+      const room = needRoom(id);
+      engine.userMessage(room.id, text(body.text, '消息', 20000));
+      roomsChanged();
+    }],
+    ['POST', /^\/api\/rooms\/(\d+)\/(discuss|pause|resume)$/, ([id, action]) => { engine[action](needRoom(id).id); }],
+
+    ['POST', /^\/api\/rooms\/(\d+)\/members$/, ([id], body) => {
+      const room = needRoom(id);
+      if (!adapters.has(body.adapter)) bad('未知的 AI 类型');
+      const member = store.addMember(room.id, {
+        name: memberName(body.name, room.id),
+        adapter: body.adapter,
+        model: memberModel(body.adapter, body.model),
+        persona: text(body.persona ?? '', '角色说明', 1000, { required: false }),
+      });
+      membersChanged(room.id);
+      return member;
+    }],
+    ['PATCH', /^\/api\/members\/(\d+)$/, ([id], body) => {
+      const m = needMember(id);
+      const patch = {};
+      if (body.name !== undefined) patch.name = memberName(body.name, m.roomId, m.id);
+      if (body.model !== undefined) patch.model = memberModel(m.adapter, body.model);
+      if (body.persona !== undefined) patch.persona = text(body.persona, '角色说明', 1000, { required: false });
+      if (body.enabled !== undefined) patch.enabled = !!body.enabled;
+      const updated = store.updateMember(m.id, patch);
+      membersChanged(m.roomId);
+      return updated;
+    }],
+    ['DELETE', /^\/api\/members\/(\d+)$/, ([id]) => {
+      const m = needMember(id);
+      store.deleteMember(m.id);
+      membersChanged(m.roomId);
+    }],
+    ['POST', /^\/api\/members\/(\d+)\/speak$/, ([id]) => {
+      const m = needMember(id);
+      if (!m.enabled) bad('这个成员已停用');
+      engine.speak(m.roomId, m.id);
+    }],
+  ];
+
+  async function readBody(req) {
+    if (!/^application\/json/.test(req.headers['content-type'] ?? '')) throw new HttpError(415, '只接受 JSON');
+    const chunks = [];
+    let size = 0;
+    for await (const c of req) {
+      size += c.length;
+      if (size > 200_000) throw new HttpError(413, '内容太大');
+      chunks.push(c);
+    }
+    let body;
+    try { body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { bad('JSON 格式不对'); }
+    return body && typeof body === 'object' ? body : bad('JSON 格式不对');
+  }
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      // Only this computer's own page may call the server. This stops other
+      // websites from using it through the browser.
+      const host = req.headers.host ?? '';
+      const { origin } = req.headers;
+      if (!/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(host) || (origin && origin !== `http://${host}`)) throw new HttpError(403, '禁止访问');
+
+      const url = new URL(req.url, `http://${host}`);
+      if (req.method === 'GET' && ASSETS[url.pathname]) {
+        const [file, type] = ASSETS[url.pathname];
+        res.writeHead(200, {
+          'content-type': `${type}; charset=utf-8`, 'cache-control': 'no-cache',
+          'content-security-policy': "default-src 'self'; img-src data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
+        });
+        return res.end(await readFile(path.join(ROOT, 'public', file)));
+      }
+      if (req.method === 'GET' && url.pathname === '/api/events') {
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+        res.write(':\n\n');
+        clients.add(res);
+        req.on('close', () => clients.delete(res));
+        return;
+      }
+      for (const [method, pattern, handler] of routes) {
+        const match = req.method === method && url.pathname.match(pattern);
+        if (!match) continue;
+        const body = method === 'GET' ? null : await readBody(req);
+        const result = await handler(match.slice(1), body, url.searchParams);
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+        return res.end(JSON.stringify(result ?? { ok: true }));
+      }
+      throw new HttpError(404, '没有这个地址');
+    } catch (e) {
+      const known = e instanceof HttpError || e.code === 'offline';
+      if (!known) console.error(e);
+      res.writeHead(e.status ?? (known ? 400 : 500), { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: known ? e.message : '内部错误，请查看运行窗口' }));
+    }
+  });
+  server.on('close', () => { for (const c of clients) c.end(); });
+  return { server, engine };
+}
+
+function openBrowser(url) {
+  spawn('explorer.exe', [url], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const port = Number(process.env.BOARDROOM_PORT) || 4317;
+  const dataDir = process.env.BOARDROOM_DATA || path.join(ROOT, 'data');
+  const open = process.argv.includes('--open');
+  const url = `http://127.0.0.1:${port}/`;
+  const cwd = path.join(dataDir, 'cli-workdir'); // an empty folder for the CLIs to run in
+  mkdirSync(cwd, { recursive: true });
+
+  const store = new Store(path.join(dataDir, 'boardroom.db'));
+  const { server } = createApp({ store, adapters: createAdapters({ cwd }) });
+  server.on('error', async (e) => {
+    if (e.code === 'EADDRINUSE') {
+      const running = await fetch(`${url}api/health`).then((r) => r.json()).catch(() => null);
+      if (running?.app === 'ai-boardroom') {
+        console.log(`AI Boardroom 已经在运行：${url}`);
+        if (open) openBrowser(url);
+        process.exit(0);
+      }
+      console.error(`端口 ${port} 被其他程序占用。`);
+    } else console.error(e);
+    process.exit(1);
+  });
+  server.listen(port, '127.0.0.1', () => {
+    console.log(`AI Boardroom 已启动：${url}\n关闭这个窗口就会停止运行。`);
+    if (open) openBrowser(url);
+  });
+}

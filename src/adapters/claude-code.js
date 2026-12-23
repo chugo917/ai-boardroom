@@ -1,0 +1,176 @@
+import { spawn } from 'node:child_process';
+import { existsSync, readdirSync } from 'node:fs';
+import { homedir } from 'node:os';
+import path from 'node:path';
+import { AdapterError } from './base.js';
+
+const STATUS_TTL_MS = 5 * 60_000;
+const SILENCE_LIMIT_MS = 3 * 60_000;
+
+/** Finds the official Claude Code executable. */
+export function findClaude(env = process.env) {
+  const candidates = [env.CLAUDE_CLI_PATH];
+  for (const dir of (env.Path ?? env.PATH ?? '').split(path.delimiter)) if (dir) candidates.push(path.join(dir, 'claude.exe'));
+  candidates.push(path.join(homedir(), '.local', 'bin', 'claude.exe'));
+  // A winget install is only on PATH for programs started after it.
+  const winget = path.join(env.LOCALAPPDATA ?? '', 'Microsoft', 'WinGet', 'Packages');
+  if (existsSync(winget)) {
+    for (const d of readdirSync(winget)) if (d.startsWith('Anthropic.ClaudeCode_')) candidates.push(path.join(winget, d, 'claude.exe'));
+  }
+  return candidates.find((c) => c && existsSync(c)) ?? null;
+}
+
+/**
+ * The environment for the CLI, without anything that would move the call from
+ * the Claude subscription to API billing or to another provider.
+ */
+export function subscriptionEnv(env = process.env) {
+  return Object.fromEntries(Object.entries(env).filter(([k]) =>
+    !/^(ANTHROPIC|CLAUDE)/i.test(k) || k.toUpperCase() === 'CLAUDE_CONFIG_DIR'));
+}
+
+function lines(stream, onLine) {
+  let buf = '';
+  stream.setEncoding('utf8');
+  stream.on('data', (chunk) => {
+    buf += chunk;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i).trim();
+      buf = buf.slice(i + 1);
+      if (line) onLine(line);
+    }
+  });
+  stream.on('end', () => { if (buf.trim()) onLine(buf.trim()); });
+}
+
+export function createClaudeCode({ cwd, exe, exeArgs = [] }) {
+  let cached = null;
+  let limit = null; // { resetsAt }
+  let usage = null; // { fiveHour, sevenDay } as fractions from 0 to 1
+
+  const cli = () => exe ?? findClaude();
+  const start = (args) => spawn(cli(), [...exeArgs, ...args], { cwd, env: subscriptionEnv(), windowsHide: true });
+
+  function authStatus() {
+    if (!cli()) return Promise.resolve({ state: 'offline', detail: '没有找到 Claude Code 命令行程序' });
+    return new Promise((resolve) => {
+      const p = start(['auth', 'status']);
+      const timer = setTimeout(() => p.kill(), 20_000);
+      let out = '';
+      p.stdout.on('data', (d) => { out += d; });
+      p.on('error', (e) => { clearTimeout(timer); resolve({ state: 'offline', detail: `无法启动 Claude Code：${e.message}` }); });
+      p.on('close', () => {
+        clearTimeout(timer);
+        let s;
+        try { s = JSON.parse(out); } catch { return resolve({ state: 'offline', detail: '无法读取 Claude Code 登录状态' }); }
+        if (!s.loggedIn) return resolve({ state: 'offline', detail: '尚未登录 Claude', needsLogin: true });
+        if (s.authMethod !== 'claude.ai') return resolve({ state: 'offline', detail: '当前不是 Claude 订阅登录，为避免 API 计费已停用', needsLogin: true });
+        resolve({ state: 'online', detail: `Claude ${s.subscriptionType ?? ''} 订阅`.replace('  ', ' ') });
+      });
+    });
+  }
+
+  function noteRateLimit(info) {
+    const w = info.unifiedWindows ?? {};
+    usage = { fiveHour: w.five_hour?.utilization ?? null, sevenDay: w.seven_day?.utilization ?? null };
+    // Paid overage counts as "limited" too: this app must never spend extra money.
+    if (info.status === 'rejected' || info.isUsingOverage) {
+      limit = { resetsAt: info.resetsAt ? info.resetsAt * 1000 : Date.now() + 60 * 60_000 };
+    }
+  }
+
+  return {
+    id: 'claude-code',
+    label: 'Claude（订阅）',
+    models: [{ id: 'sonnet', label: 'Sonnet' }, { id: 'haiku', label: 'Haiku（更省额度）' }, { id: 'opus', label: 'Opus（更耗额度）' }],
+    summaryModel: 'haiku',
+
+    async status(force = false) {
+      if (limit && Date.now() >= limit.resetsAt) limit = null;
+      if (force || !cached || Date.now() - cached.at > STATUS_TTL_MS) cached = { at: Date.now(), value: await authStatus() };
+      if (cached.value.state === 'online' && limit) {
+        return { state: 'limited', detail: 'Claude 额度已用完', resetsAt: limit.resetsAt, usage };
+      }
+      return { ...cached.value, usage };
+    },
+
+    async login() {
+      if (!cli()) throw new AdapterError('offline', '没有找到 Claude Code 命令行程序');
+      await new Promise((resolve, reject) => {
+        const p = start(['auth', 'login', '--claudeai']);
+        const timer = setTimeout(() => p.kill(), 5 * 60_000);
+        p.on('error', reject);
+        p.on('close', () => { clearTimeout(timer); resolve(); });
+      });
+      cached = null;
+    },
+
+    async generate({ system, prompt, model, signal, onDelta }) {
+      const st = await this.status();
+      if (st.state !== 'online') throw new AdapterError(st.state, st.detail);
+      if (signal?.aborted) throw new AdapterError('aborted', '已中断');
+
+      return new Promise((resolve, reject) => {
+        // --bare must not be used here: it ignores the subscription login.
+        const p = start(['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+          '--safe-mode', '--strict-mcp-config', '--tools', '', '--no-session-persistence',
+          '--model', model || 'sonnet', '--system-prompt', system]);
+        let text = '';
+        let result = null;
+        let failure = null;
+        let stderr = '';
+        let timer;
+
+        const stop = (error) => { failure ??= error; p.kill(); };
+        const onAbort = () => stop(new AdapterError('aborted', '已中断'));
+        const alive = () => {
+          clearTimeout(timer);
+          timer = setTimeout(() => stop(new AdapterError('failed', 'Claude 长时间没有响应')), SILENCE_LIMIT_MS);
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+        alive();
+
+        lines(p.stdout, (line) => {
+          alive();
+          let e;
+          try { e = JSON.parse(line); } catch { return; }
+          if (e.type === 'system' && e.subtype === 'init' && e.apiKeySource && e.apiKeySource !== 'none') {
+            stop(new AdapterError('offline', '检测到 API key，为避免 API 计费已停止调用'));
+          } else if (e.type === 'stream_event' && e.event?.delta?.type === 'text_delta') {
+            text += e.event.delta.text;
+            onDelta?.(e.event.delta.text);
+          } else if (e.type === 'rate_limit_event' && e.rate_limit_info) {
+            noteRateLimit(e.rate_limit_info);
+          } else if (e.type === 'result') {
+            result = e;
+          }
+        });
+        p.stderr.on('data', (d) => { stderr = (stderr + d).slice(-2000); });
+        p.stdin.on('error', () => {}); // the process can exit before it reads the prompt
+        p.on('error', (e) => { failure ??= new AdapterError('offline', `无法启动 Claude Code：${e.message}`); });
+        p.on('close', () => {
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', onAbort);
+          if (failure) return reject(failure);
+          if (!result || result.is_error) {
+            const why = String(result?.result || stderr.trim() || 'Claude Code 意外退出').slice(0, 300);
+            if (limit || /usage limit|limit reached|hit your limit/i.test(why)) {
+              limit ??= { resetsAt: Date.now() + 60 * 60_000 };
+              return reject(new AdapterError('limited', 'Claude 额度已用完'));
+            }
+            cached = null; // it may be a sign-in problem, so check again next time
+            return reject(new AdapterError('failed', why));
+          }
+          const u = result.usage ?? {};
+          resolve({
+            text: (result.result || text).trim(),
+            tokensIn: (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0),
+            tokensOut: u.output_tokens ?? 0,
+          });
+        });
+        p.stdin.end(prompt);
+      });
+    },
+  };
+}

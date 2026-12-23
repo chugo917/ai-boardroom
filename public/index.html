@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Boardroom</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="app">
+  <nav id="rooms" aria-label="聊天室">
+    <header><h1>AI Boardroom</h1><button id="new-room" class="icon" title="新建聊天室" aria-label="新建聊天室">＋</button></header>
+    <ul id="room-list"></ul>
+  </nav>
+
+  <main id="chat">
+    <header>
+      <button id="toggle-rooms" class="icon narrow-only" aria-label="聊天室列表">☰</button>
+      <div class="grow"><h2 id="room-name"></h2><p id="run-status" role="status"></p></div>
+      <button id="run-button"></button>
+      <button id="toggle-side" class="icon medium-only" aria-label="成员和设置">⚙</button>
+    </header>
+    <div id="scroller">
+      <button id="older" class="link" hidden>加载更早的消息</button>
+      <ol id="messages"></ol>
+    </div>
+    <form id="composer">
+      <ul id="mention-menu" role="listbox" aria-label="选择成员" hidden></ul>
+      <textarea id="input" rows="1" maxlength="20000" aria-label="消息" placeholder="输入消息，用 @ 指定成员"></textarea>
+      <button class="primary" type="submit">发送</button>
+      <p id="hint"></p>
+    </form>
+  </main>
+
+  <aside id="side" aria-label="成员和设置">
+    <section>
+      <header><h3>AI 成员</h3><button id="add-member" class="link">添加</button></header>
+      <ul id="member-list"></ul>
+    </section>
+    <section>
+      <header><h3>讨论设置</h3></header>
+      <fieldset id="mode">
+        <legend>讨论模式</legend>
+        <label><input type="radio" name="mode" value="manual"><span>手动</span></label>
+        <label><input type="radio" name="mode" value="auto"><span>自动</span></label>
+      </fieldset>
+      <p id="mode-help" class="muted"></p>
+      <label class="row">每轮最多 AI 发言 <input id="max-turns" type="number" min="1" max="20"></label>
+    </section>
+    <section>
+      <header><h3>Claude 额度</h3><button id="refresh" class="link">刷新状态</button></header>
+      <div id="usage"></div>
+    </section>
+    <section>
+      <details id="summary"><summary>上下文摘要</summary><p id="summary-text"></p></details>
+      <div class="actions"><button id="rename-room" class="link">重命名聊天室</button><button id="delete-room" class="link danger">删除聊天室</button></div>
+    </section>
+  </aside>
+</div>
+
+<dialog id="room-dialog">
+  <form method="dialog">
+    <h3 id="room-dialog-title"></h3>
+    <label>名称<input id="room-dialog-name" maxlength="40" required autocomplete="off"></label>
+    <p class="error" role="alert"></p>
+    <div class="actions"><button type="button" class="cancel">取消</button><button class="primary" type="submit">保存</button></div>
+  </form>
+</dialog>
+
+<dialog id="member-dialog">
+  <form method="dialog">
+    <h3 id="member-dialog-title"></h3>
+    <label>名字<input id="member-name" maxlength="20" required autocomplete="off"></label>
+    <label>AI 类型<select id="member-adapter"></select></label>
+    <label>模型<select id="member-model"></select></label>
+    <label>角色说明（可选）<textarea id="member-persona" rows="3" maxlength="1000" placeholder="例如：专门挑方案的漏洞"></textarea></label>
+    <p class="error" role="alert"></p>
+    <div class="actions"><button type="button" id="member-delete" class="danger">移除成员</button><span class="grow"></span><button type="button" class="cancel">取消</button><button class="primary" type="submit">保存</button></div>
+  </form>
+</dialog>
+
+<dialog id="confirm-dialog">
+  <form method="dialog">
+    <p id="confirm-text"></p>
+    <div class="actions"><button value="no">取消</button><button id="confirm-yes" class="danger" value="yes"></button></div>
+  </form>
+</dialog>
+
+<div id="toast" role="alert" hidden></div>
+<script type="module" src="/app.js"></script>
+</body>
+</html>
