@@ -145,7 +145,7 @@ function processNode(id, steps) {
 function verdict(m) {
   const [head, ...rest] = m.text.trim().split(/\n+/);
   const body = rest.join('\n').trim();
-  const headline = head.replace(/^#+\s*/, '').replace(/\*\*/g, '').replace(/^结论[：:]\s*/, '');
+  const headline = head.replace(/^#+\s*/, '').replace(/\*\*|`/g, '').replace(/^结论[：:]\s*/, '');
   const long = body.length > 700; // a result is there to be read; only fold what fills the screen
   const card = el('div', { className: 'verdict' }, el('p', { textContent: m.plan ? `${m.authorName}汇报结果` : `${m.authorName}总结的结论` }), el('div', { className: 'headline', textContent: headline }),
     body && el('div', { className: 'bubble' }, markdown(m.text.trim().slice(head.length), names())));
@@ -524,6 +524,7 @@ async function loadRooms() {
 
 async function loadAdapters(force = false) {
   S.adapters = await api('GET', `/adapters${force ? '?force' : ''}`);
+  if (S.adapters.some((a) => a.status.soon)) setTimeout(attempt(() => loadAdapters()), 5000);
   renderMembers(); renderTrack(); renderUsage(); renderEmpty(); renderSettings();
 }
 

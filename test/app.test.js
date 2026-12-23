@@ -620,7 +620,7 @@ test('claude: files are sent as content blocks', async () => {
 });
 
 // A stand-in for `codex app-server`.
-function fakeCodex(name, { account = { type: 'chatgpt', planType: 'plus' }, used = 10, turn = '' } = {}) {
+function fakeCodex(name, { account = { type: 'chatgpt', planType: 'plus' }, used = 10, turn = '', patience, limits = '' } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'boardroom-'));
   const file = path.join(dir, `${name}.mjs`);
   writeFileSync(file, `
@@ -632,13 +632,22 @@ function fakeCodex(name, { account = { type: 'chatgpt', planType: 'plus' }, used
       const ok = (result) => out({ id, result });
       if (method === 'initialize') ok({});
       if (method === 'account/read') ok({ account: ${JSON.stringify(account)} });
-      if (method === 'account/rateLimits/read') ok({ ordinaryUsageAllowed: ${used < 100}, rateLimits: { primary: window(300, 0), secondary: window(10080, ${used}) } });
+      if (method === 'account/rateLimits/read') ${limits} ok({ ordinaryUsageAllowed: ${used < 100}, rateLimits: { primary: window(300, 0), secondary: window(10080, ${used}) } });
       if (method === 'model/list') ok({ data: [{ id: 'g', displayName: 'G' }] });
       if (method === 'thread/start') ok({ thread: { id: params.approvalPolicy + params.sandbox } });
       if (method === 'turn/start') { ok({}); ${turn} }
     });`);
-  return createCodexCli({ cwd: dir, exe: process.execPath, exeArgs: [file] });
+  return createCodexCli({ cwd: dir, exe: process.execPath, exeArgs: [file], patience });
 }
+
+test('codex: a slow or failed status does not hold up the others', async () => {
+  const a = fakeCodex('late', { patience: 1, limits: "if (process.env.X) ;", turn: '' });
+  assert.equal((await a.status()).soon, true);
+  assert.equal((await a.status(true)).state, 'online');
+  assert.equal((await a.status()).state, 'online');
+  const bad = fakeCodex('bad', { limits: "return out({ id, error: { message: 'workspace routing discovery timed out' } });" });
+  assert.match((await bad.status()).detail, /暂时连不上/);
+});
 
 test('codex: streams text from a ChatGPT plan', async () => {
   const a = fakeCodex('ok', { turn: `

@@ -5,6 +5,7 @@ import { AdapterError } from './base.js';
 import { lines } from './lines.js';
 
 const STATUS_TTL_MS = 5 * 60_000;
+const RETRY_MS = 60_000; // after an answer that failed
 const SILENCE_LIMIT_MS = 3 * 60_000;
 
 // A chat member only talks: no commands, no web, no connected apps.
@@ -29,7 +30,7 @@ export async function findCodex(env = process.env) {
 export const chatgptEnv = (env = process.env) => Object.fromEntries(Object.entries(env).filter(([k]) => !/^(OPENAI|CODEX_API|CODEX_ACCESS)/i.test(k)));
 
 /** GPT through Codex on a ChatGPT plan, using the CLI's own `app-server` protocol. */
-export function createCodexCli({ cwd, exe, exeArgs = [] }) {
+export function createCodexCli({ cwd, exe, exeArgs = [], patience = 3000 }) {
   let file = exe ?? null;
   let cached = null;
   const models = [{ id: 'default', label: 'GPT（默认）' }];
@@ -67,6 +68,7 @@ export function createCodexCli({ cwd, exe, exeArgs = [] }) {
     return { call, ready, close: () => p.kill() };
   }
 
+  let last = null; // the latest answer, for while a new one is slow
   async function read() {
     if (!file || !existsSync(file)) file = exe ?? await findCodex(); // the app's folder changes with each update
     if (!file) return { state: 'offline', detail: '没有找到 Codex，请先安装 Codex 桌面版' };
@@ -91,7 +93,8 @@ export function createCodexCli({ cwd, exe, exeArgs = [] }) {
       }
       return { state: 'online', detail: `ChatGPT ${plan} 会员`, usage };
     } catch (e) {
-      return { state: 'offline', detail: e.message };
+      if (last?.state === 'limited' && last.resetsAt > Date.now()) return last; // still true, whatever went wrong now
+      return { state: 'offline', detail: /[一-龥]/.test(e.message) ? e.message : '暂时连不上 ChatGPT，稍后自动再试', again: true };
     } finally {
       clearTimeout(timer);
       c.close();
@@ -109,10 +112,18 @@ export function createCodexCli({ cwd, exe, exeArgs = [] }) {
     async status(force = false) {
       const stale = !cached || Date.now() - cached.at > STATUS_TTL_MS;
       if (force || stale) {
-        const value = read();
-        cached = { at: Date.now(), value };
+        const now = { at: Date.now(), value: read().then((v) => {
+          if (v.again) now.at = Date.now() - STATUS_TTL_MS + RETRY_MS;
+          last = v;
+          return v;
+        }) };
+        cached = now;
       }
-      return cached.value;
+      if (force) return cached.value;
+      // The others should not wait for a slow answer from here.
+      let timer;
+      const late = new Promise((r) => { timer = setTimeout(() => r(last ?? { state: 'offline', detail: '正在连接 ChatGPT…', soon: true }), patience); });
+      return Promise.race([cached.value, late]).finally(() => clearTimeout(timer));
     },
 
     async generate({ system, prompt, files = [], model, signal, onDelta }) {
