@@ -44,6 +44,8 @@ export function createGemini({ keyFile, retryMs = RETRY_MS, firstWordMs = FIRST_
     id: 'gemini',
     label: 'Gemini（谷歌免费 key）',
     company: 'Google',
+    reads: '图片和 PDF',
+    free: true,
     models: [{ id: 'gemini-helium', label: 'Gemini Helium' }, { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen' }, { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' }, { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite' }],
     summaryModel: 'gemini-3.5-flash-lite',
 

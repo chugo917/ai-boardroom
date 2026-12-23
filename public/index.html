@@ -58,7 +58,7 @@
         <div id="box">
           <button id="attach" type="button" class="icon" title="添加文件" aria-label="添加文件"><svg><use href="#i-clip"/></svg></button>
           <input id="file" type="file" multiple hidden accept=".pdf,.docx,.txt,.md,.csv,.json,.html,.xml,.log,.srt,.js,.ts,.py,.css,.png,.jpg,.jpeg,.gif,.webp">
-          <textarea id="input" rows="1" maxlength="20000" aria-label="消息" placeholder="说说你想做什么"></textarea>
+          <textarea id="input" rows="1" maxlength="20000" aria-label="消息" placeholder="说一句话，他们就开始讨论"></textarea>
           <button id="mic" type="button" class="icon"><svg><use href="#i-mic"/></svg></button>
           <button id="send" type="submit" title="发送" aria-label="发送" disabled><svg><use href="#i-send"/></svg></button>
         </div>
@@ -71,11 +71,12 @@
     <header><h3>成员</h3><button id="add-member" class="link">添加成员</button></header>
     <ul id="member-list"></ul>
     <button id="connect-gemini" hidden><b>连接 Gemini</b><span>用谷歌的免费 key，让不同公司的 AI 一起讨论</span></button>
+    <details id="settings"><summary>设置</summary>
     <h3>回应方式</h3>
     <fieldset id="mode">
       <legend>回应方式</legend>
       <label><input type="radio" name="mode" value="manual"><span>单独回答</span></label>
-      <label><input type="radio" name="mode" value="auto"><span>分工合作</span></label>
+      <label><input type="radio" name="mode" value="auto"><span>一起讨论</span></label>
       <label><input type="radio" name="mode" value="free"><span>自由聊天</span></label>
     </fieldset>
     <p id="mode-help" class="muted"></p>
@@ -91,6 +92,7 @@
       <label><input type="radio" name="size" value="large"><span>大</span></label>
     </fieldset></div>
     <details id="summary"><summary>前文摘要</summary><div id="summary-text"></div></details>
+    </details>
   </aside>
 </div>
 

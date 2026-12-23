@@ -8,12 +8,13 @@
  *   company        who makes the AI, so a check can go to another company's AI
  *   scripted       optional, true if this is not a real AI
  *   status(force)  -> { state: 'online' | 'limited' | 'offline', detail, resetsAt?, usage? }
- *   generate({ system, prompt, files, plan, model, signal, onDelta, onRetry }) -> { text, tokensIn, tokensOut, model? }
+ *   generate({ system, prompt, files, lead, model, signal, onDelta, onRetry }) -> { text, tokensIn, tokensOut, model? }
  *   login()        optional, starts the official sign-in flow
  *   setKey(key)    optional, checks and stores the user's own key
  *
  * `files` are PDFs and images as { name, mime, data }. An adapter that can't send
- * them throws. `plan` is only a hint for scripted members; the prompt has it too.
+ * them throws. `reads` and `free` tell the lead what a member can do and what it costs.
+ * `lead` is only a hint for scripted members; the prompt has it too.
  * `onRetry` tells the user that a busy service is tried again; `model` in the reply
  * is the label of the model that answered, if it can differ from the one asked for.
  *

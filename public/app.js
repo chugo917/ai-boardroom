@@ -11,7 +11,7 @@ const S = {
 };
 const PAGE = 100;
 const TEMPLATES = [
-  ['做一个东西', '分工动手做，检查好再交付', '帮我做：\n做到这样算完成：', true],
+  ['做一个东西', '一位带头派活，检查好再交付', '帮我做：\n做到这样算完成：', true],
   ['评审方案', '找漏洞，给出改好的版本', '帮我评审下面这个方案：先找出最大的漏洞和风险，再给出改好的版本。\n\n方案：'],
   ['做决定', '比较选项，给出明确建议', '帮我做一个决定，比较各个选项，最后给出明确的建议和理由。\n\n我要决定的是：\n我的选项：\n我最在意的是：'],
   ['写文档', '分工写初稿，检查后交付', '帮我写一份可以直接用的文档。\n\n文档是：\n给谁看：\n必须包含：'],
@@ -114,36 +114,54 @@ function copyButton(text) {
 const sameGroup = (a, b) => a && a.authorType === b.authorType && a.authorName === b.authorName
   && !a.kind && !b.kind && b.createdAt - a.createdAt < 5 * 60_000 && dayName(a.createdAt) === dayName(b.createdAt);
 
-const unfolded = new Set(); // conclusions the user opened
+const unfolded = new Set(); // what the user opened, or watched arrive, in this room
+/** Adds a button that shows the whole of a long text, or folds it again. */
+function foldable(box, id) {
+  const b = el('button', { type: 'button', className: 'unfold' });
+  const show = () => {
+    const open = unfolded.has(id);
+    box.classList.toggle('folded', !open);
+    b.textContent = open ? '收起' : '展开全文';
+    b.setAttribute('aria-expanded', open);
+  };
+  b.onclick = () => { if (!unfolded.delete(id)) unfolded.add(id); show(); };
+  box.append(b);
+  show();
+}
+const isLong = (text) => text.length > 260 || text.split('\n').length > 9;
+/** One line in place of the messages that led to a result. */
+function processNode(id, steps) {
+  const key = `process ${id}`;
+  const open = unfolded.has(key);
+  const spoke = steps.filter((m) => m.authorType === 'ai');
+  const files = new Set(steps.flatMap((m) => (m.changes && !m.changes.undone ? m.changes.files.map((f) => f.path) : [])));
+  const b = el('button', { type: 'button', onclick: () => { if (!unfolded.delete(key)) unfolded.add(key); renderMessages(); $('messages').querySelector(`[data-process="${id}"]`).focus(); } },
+    el('span', { textContent: `${[...new Set(spoke.map((m) => m.authorName))].join('、')} 的讨论过程，${spoke.length} 条${files.size ? `，改动了 ${files.size} 个文件` : ''}` }), el('span', { className: 'toggle', textContent: open ? '收起' : '展开' }));
+  b.dataset.process = id;
+  b.setAttribute('aria-expanded', open);
+  return el('li', { className: 'process' }, b);
+}
 /** A conclusion shows its headline first; long reasoning is folded. */
 function verdict(m) {
   const [head, ...rest] = m.text.trim().split(/\n+/);
   const body = rest.join('\n').trim();
   const headline = head.replace(/^#+\s*/, '').replace(/\*\*/g, '').replace(/^结论[：:]\s*/, '');
   const long = body.length > 700; // a result is there to be read; only fold what fills the screen
-  const card = el('div', { className: 'verdict' }, el('p', { textContent: `${m.authorName}检查后的结果` }), el('div', { className: 'headline', textContent: headline }),
+  const card = el('div', { className: 'verdict' }, el('p', { textContent: m.plan ? `${m.authorName}汇报结果` : `${m.authorName}总结的结论` }), el('div', { className: 'headline', textContent: headline }),
     body && el('div', { className: 'bubble' }, markdown(m.text.trim().slice(head.length), names())));
   if (S.room.work) card.append(el('button', { type: 'button', className: 'open-result', textContent: '打开工作文件夹', onclick: attempt(() => roomApi('open-folder')) }));
-  if (long) {
-    const b = el('button', { type: 'button' });
-    const show = () => {
-      const open = unfolded.has(m.id);
-      card.classList.toggle('folded', !open);
-      b.textContent = open ? '收起' : '展开全部';
-      b.setAttribute('aria-expanded', open);
-    };
-    b.onclick = () => { if (!unfolded.delete(m.id)) unfolded.add(m.id); show(); };
-    card.append(b);
-    show();
-  }
+  if (long) foldable(card, m.id);
   return card;
 }
 
 const kb = (n) => (n < 1000 ? `${n} B` : n < 1e6 ? `${Math.round(n / 1000)} KB` : `${(n / 1e6).toFixed(1)} MB`);
 const fileChip = (f, ...more) => el('li', { className: 'file' }, icon('file'), el('span', { textContent: f.name, title: f.name }), el('small', { textContent: f.size ? kb(f.size) : '正在上传' }), ...more);
 const checkLabel = (s) => (s.check && !/检查|核对|审/.test(s.do) ? `检查：${s.do}` : s.do);
-/** How the AIs split a task, shown above the reply that decided it. */
-const planNode = (plan) => el('div', { className: 'plan' }, plan[0].done && el('p', { textContent: `做到这样算完成：${plan[0].done}` }), el('p', { textContent: '分工' }),
+/** The lead's plan, above the message that made it or closed it. */
+const stepList = (steps) => el('ol', { className: 'steps' }, ...steps.map((s) => el('li', { className: s.done ? 'done' : '' }, el('i', { textContent: s.done ? '✓' : '' }), el('span', { textContent: s.text }))));
+const planNode = (plan) => (plan.steps ? el('div', { className: 'plan' }, el('p', { textContent: `计划，做好 ${plan.steps.filter((s) => s.done).length}/${plan.steps.length} 步` }), stepList(plan.steps)) : oldPlan(plan));
+/** Chats from before there was a lead have the work split in advance. */
+const oldPlan = (plan) => el('div', { className: 'plan' }, plan[0].done && el('p', { textContent: `做到这样算完成：${plan[0].done}` }), el('p', { textContent: '分工' }),
   el('ol', {}, ...plan.map((s) => el('li', {}, avatar(s.name, { size: 24 }), el('b', { textContent: s.name }), el('span', { textContent: checkLabel(s) })))));
 
 const KIND = { new: '新建', changed: '修改', deleted: '删除' };
@@ -167,7 +185,7 @@ async function showDiff(m, f) {
   $('diff-dialog').showModal();
 }
 
-function messageNode(m, previous) {
+function messageNode(m, previous, fold = false) {
   if (m.authorType === 'system') {
     const who = m.kind === 'error' && memberById(m.memberId);
     return el('li', { className: 'note' }, el('span', {}, m.text, m.changes && changesNode(m),
@@ -187,6 +205,7 @@ function messageNode(m, previous) {
       el('div', { className: 'stamp' }, m.status === 'sending' ? '正在发送' : clock(m.createdAt), m.status === 'interrupted' && '已中断',
         !user && copyButton(m.text))));
   if (!user) li.style.setProperty('--seat', colorOf(m.authorName));
+  if (fold) foldable(li.querySelector('.bubble'), m.id);
   if (m.tokensIn) li.querySelector('.stamp').title = `输入 ${m.tokensIn}，输出 ${m.tokensOut} tokens`;
   return li;
 }
@@ -210,10 +229,23 @@ $('jump').onclick = toBottom;
 function renderMessages() {
   $('older').hidden = !S.more;
   const nodes = [];
+  // What led to a result is one line; the result itself is there to be read.
+  const led = new Map();
+  S.messages.forEach((m, i) => {
+    if (m.kind !== 'conclusion' || m.status !== 'done') return;
+    let from = i;
+    while (from > 0 && S.messages[from - 1].authorType !== 'user' && S.messages[from - 1].kind !== 'conclusion') from -= 1;
+    const steps = S.messages.slice(from, i);
+    if (steps.some((x) => x.authorType === 'ai')) for (const x of steps) led.set(x, { id: m.id, steps });
+  });
+  const newest = S.messages.findLast((m) => m.authorType === 'ai');
   S.messages.forEach((m, i) => {
     const previous = S.messages[i - 1];
     if (!previous || dayName(previous.createdAt) !== dayName(m.createdAt)) nodes.push(el('li', { className: 'day', textContent: dayName(m.createdAt) }));
-    nodes.push(messageNode(m, previous));
+    const part = led.get(m);
+    if (part?.steps[0] === m) nodes.push(processNode(part.id, part.steps));
+    if (part && !unfolded.has(`process ${part.id}`)) return;
+    nodes.push(messageNode(m, previous, m !== newest && m.status === 'done' && m.kind !== 'conclusion' && isLong(m.text)));
   });
   $('messages').replaceChildren(...nodes);
   renderEmpty();
@@ -226,10 +258,10 @@ function renderEmpty() {
   if (!empty) return;
   const active = S.members.filter((m) => m.enabled);
   $('empty').replaceChildren(
-    el('h3', { textContent: active.length > 1 ? (S.room.mode === 'free' ? '说一句，让他们自己聊起来' : '交代一件事，AI 自己分工') : active.length ? `和 ${active[0].name} 聊聊` : '先在右侧添加一位 AI 成员' }),
+    el('h3', { textContent: active.length > 1 ? (S.room.mode === 'free' ? '说一句，让他们自己聊起来' : '说一句话，他们就开始讨论') : active.length ? `和 ${active[0].name} 聊聊` : '先在右侧添加一位 AI 成员' }),
     el('div', { className: 'cast' }, ...active.map((m) => el('div', {}, avatar(m.name, { size: 64 }),
       el('b', { textContent: m.name }), el('p', { textContent: memberState(m).state === 'limited' ? '额度受限' : adapterOf(m)?.company ?? '' })))),
-    el('div', { className: 'ideas' }, ...TEMPLATES.map(([name, what, text, work]) => el('button', { onclick: attempt(async () => { if (!work || S.room.work || await allowWork()) useTemplate(text); }) }, el('b', { textContent: name }), el('span', { textContent: what })))));
+    el('details', { className: 'templates' }, el('summary', { textContent: '用模板开头' }), el('div', { className: 'ideas' }, ...TEMPLATES.map(([name, what, text, work]) => el('button', { onclick: attempt(async () => { if (!work || S.room.work || await allowWork()) useTemplate(text); }) }, el('b', { textContent: name }), el('span', { textContent: what }))))));
 }
 
 /** Fills the input box; the cursor goes to the first blank to complete. */
@@ -298,24 +330,27 @@ function renderTrack() {
   const running = run && (run.free || run.steps.length > 1 || run.planning || run.paused || live);
   if (running) {
     const now = run.steps[run.index];
-    if (run.steps.length > 1 && !run.free) parts.push(el('div', { className: 'seats' }, ...run.steps.map((s, i) =>
+    if (run.steps.length > 1 && !run.free && !run.lead) parts.push(el('div', { className: 'seats' }, ...run.steps.map((s, i) =>
       step(memberById(s.memberId), i < run.index ? 'done' : i === run.index && live ? 'now' : 'next', s.do))));
     parts.push(el('div', { className: 'progress grow' },
-      el('b', { textContent: run.paused ? '已暂停' : live && run.planning ? `${live.name}正在分工` : live ? `${live.name}${VERB[phase()]}${live.phase === 'working' && live.doing ? `：${live.doing}` : ''}` : '准备下一位' }),
+      el('b', { textContent: run.paused ? '已暂停' : live && run.planning && phase() === 'thinking' ? `${live.name}正在想怎么做` : live ? `${live.name}${VERB[phase()]}${live.phase === 'working' && live.doing ? `：${live.doing}` : ''}` : '准备下一位' }),
       run.free ? el('span', { className: 'muted', textContent: `自由聊天，第 ${Math.min(run.index + 1, run.limit)} 次，最多 ${run.limit} 次。你可以随时插话` })
-        : run.steps.length > 1 ? el('span', { className: 'muted', textContent: `第 ${run.index + 1} 步，共 ${run.steps.length} 步${now?.do ? `：${checkLabel(now)}` : ''}` })
-        : run.planning && el('span', { className: 'muted', textContent: '简单的事一个人直接回答，复杂的事再分工' })));
+        : run.lead ? el('span', { className: 'muted', textContent: run.steps.length > 1 ? `第 ${run.index + 1} 次发言，最多 ${run.limit} 次。你可以随时插话` : '小问题直接回答，其他的叫大家一起讨论' })
+        : run.steps.length > 1 ? el('span', { className: 'muted', textContent: `第 ${run.index + 1} 步，共 ${run.steps.length} 步${now?.do ? `：${checkLabel(now)}` : ''}` }) : null));
+    if (run.lead && run.plan && !run.paused) parts.at(-1).append(el('details', { className: 'plan-now', open: S.planOpen !== false, ontoggle: (e) => { S.planOpen = e.target.open; } }, el('summary', { textContent: `计划，做好 ${run.plan.filter((s) => s.done).length}/${run.plan.length} 步` }), stepList(run.plan)));
     if (run.paused) parts.push(act('继续', 'resume', 'primary'), act('结束', 'stop'));
     else parts.push(act('暂停', 'pause'));
   } else if (!run) {
     const last = S.messages.findLast((m) => m.authorType !== 'system');
     const active = members.filter((m) => m.enabled && adapterOf(m)?.status.state === 'online');
     const other = active.find((m) => m.id !== last?.memberId);
-    if (last && active.length > 1) {
+    const open = S.messages.at(-1);
+    if (last && active.length > 1 && open.authorType === 'system' && open.text.includes('接着做')) parts.push(act('接着做', 'goOn', 'primary'));
+    else if (last && active.length > 1) {
       if (S.room.mode === 'free') parts.push(act('继续聊', 'talk', 'primary'));
-      if (last.authorType === 'ai') parts.push(act(last.kind === 'conclusion' ? '换个人再检查' : S.room.work && S.messages.at(-1).text.includes('接着改') ? '接着改' : `让${other.name}检查`, 'check'));
-      parts.push(act('大家都说', 'everyone'));
-      if (last.kind !== 'conclusion') parts.push(act('分工合作', 'task'));
+      if (last.authorType === 'ai' && (S.room.work || S.room.mode !== 'auto')) parts.push(act(last.kind === 'conclusion' ? '换个人再检查' : S.room.work && S.messages.at(-1).text.includes('接着改') ? '接着改' : `让${other.name}检查`, 'check'));
+      if (S.room.mode !== 'auto') parts.push(act('大家都说', 'everyone'));
+      if (S.room.mode !== 'free') parts.push(act(last.kind === 'conclusion' ? '再讨论一轮' : '让大家讨论', 'discuss'));
     }
   }
   $('track').className = running ? 'running' : '';
@@ -433,7 +468,7 @@ function renderSettings() {
   $('turns-more').disabled = cap.value >= cap.max;
   $('web').checked = S.room.web;
   $('web-help').textContent = `目前只有 ${[...new Set(S.adapters.filter((a) => a.web).map((a) => a.id === 'claude-code' ? 'Claude' : a.label))].join('、') || 'Claude'} 能查`;
-  $('mode-help').textContent = mode === 'free' ? '你说一句，AI 自己聊起来：互相接话、反驳、提新话题，聊完会自己停。你可以随时插话。' : mode === 'auto' ? '复杂的事由 AI 自己分工，最后换一位没参与的来检查。简单的问题只由一位回答。' : '每次只由一位 AI 回答，最省额度。用 @ 可以指定谁来答。';
+  $('mode-help').textContent = mode === 'free' ? '你说一句，AI 自己聊起来：互相接话、反驳、提新话题，聊完会自己停。你可以随时插话。' : mode === 'auto' ? '你说一句话，不同公司的 AI 互相讨论、反驳，最后给一个短结论。你说“去做”，就由一位带头派活、做完向你汇报。小问题只由一位回答。用 @ 指定谁开头。' : '每次只由一位 AI 回答，最省额度。用 @ 可以指定谁来答。';
   $('work').checked = S.room.work;
   $('open-folder').hidden = !S.room.work;
   $('work-help').textContent = S.room.work ? (canWork() ? '目前只有 Claude 能动手' : '没有能动手的成员，请加入 Claude') : '让 AI 写文件，默认关闭';
@@ -447,7 +482,7 @@ function renderHint() {
   $('hint').className = on ? 'listening' : '';
   $('hint').textContent = on ? '正在听，再点一次麦克风结束。识别的文字可以修改，不会自动发送。'
     : S.room.mode === 'free' && active > 1 ? `AI 会自己聊，最多 ${S.room.talkTurns} 次发言，聊完就停。用 @ 指定谁先说`
-    : S.room.mode === 'auto' && active > 1 && S.room.maxTurns > 1 ? `预计 1 到 ${S.room.maxTurns} 次 AI 发言，简单问题 1 次。用 @ 指定成员时只由它回答` : '预计 1 次 AI 发言';
+    : S.room.mode === 'auto' && active > 1 && S.room.maxTurns > 1 ? `最多 ${S.room.maxTurns} 次 AI 发言，小问题 1 次` : '预计 1 次 AI 发言';
 }
 
 function renderStatus() { renderHeader(); renderTrack(); renderMembers(); }
@@ -462,6 +497,7 @@ async function openRoom(id, { keepScroll = false } = {}) {
   if (ticket !== opening) return; // another room was opened meanwhile
   if (S.room?.id !== id) {
     endVoice();
+    unfolded.clear();
     drafts.set(S.room?.id, input.value);
     input.value = drafts.get(id) ?? '';
     $('rooms').classList.remove('open');
@@ -508,7 +544,11 @@ const handlers = {
     if (roomId !== S.room?.id) S.unread.add(roomId);
     else {
       if (message.authorType === 'user') S.messages = S.messages.filter((m) => m.status !== 'sending');
-      if (message.authorType === 'ai') S.live = null;
+      if (message.authorType === 'ai') {
+        S.live = null;
+        unfolded.add(message.id); // it was read while it was written, so it does not fold under the reader
+        if (message.kind === 'conclusion') unfolded.add(`process ${message.id}`);
+      }
       S.messages.push(message);
       following(renderMessages, message.authorType === 'user');
       renderTrack();

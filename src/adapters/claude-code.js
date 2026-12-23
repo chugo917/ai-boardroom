@@ -108,6 +108,7 @@ export function createClaudeCode({ cwd, exe, exeArgs = [] }) {
     label: 'Claude（订阅）',
     company: 'Anthropic',
     web: true, // search is part of the subscription
+    reads: '图片和 PDF',
     work: true, // can use files, under Claude Code's own permission rules
     models: [{ id: 'sonnet', label: 'Claude Sonnet' }, { id: 'haiku', label: 'Claude Haiku（省额度）' }, { id: 'opus', label: 'Claude Opus（耗额度）' }],
     summaryModel: 'haiku',

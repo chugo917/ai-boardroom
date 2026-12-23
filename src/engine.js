@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { AdapterError } from './adapters/base.js';
 import { KEEP_RECENT, buildRequest, filesFor, needsSummary, plainSummary, summaryRequest } from './context.js';
-import { PLAN_END, PLAN_START, parsePlan, readResult } from './plan.js';
+import { MAX_HANDOVERS, readLead, readResult } from './lead.js';
 import { readTalk } from './talk.js';
 import { changesSince, describeFolder, describeRequest, keepCopy, renameFolder, undo } from './work.js';
 
@@ -23,10 +23,11 @@ export function findMentions(text, members) {
 /**
  * Runs the work in each room. A room has at most one run, a list of steps:
  *   { memberId, do, check, files }   memberId null means "whoever is free"
- * A task starts with one step. Whoever takes it splits the work, which adds
- * the other steps, so a simple request costs one AI turn and no more.
- * In a room with a work folder, a check that finds real problems sends the work
- * back and is repeated, until it passes or the turns are used up.
+ * A task starts with one step, for the lead. The lead answers, or hands out work,
+ * which adds a step for each member it names and then one for itself, to look at
+ * what came back. So a simple request costs one AI turn and no more.
+ * A check asked for by the user in a room with a work folder sends the work back
+ * and is repeated, until it passes or the turns are used up.
  * In free talk each speaker decides who goes on, which adds one step at a time.
  */
 /** A room's name from the first thing the user asked: the first part of the sentence. */
@@ -60,7 +61,7 @@ export class Engine {
     const { run, live } = this.#state(roomId);
     return {
       run: run && {
-        paused: run.paused, index: run.index, planning: run.limit > 1 && !run.planned && !run.free && run.index === 0,
+        paused: run.paused, index: run.index, planning: run.lead && run.index === 0, plan: run.plan, lead: run.lead,
         free: run.free, limit: run.limit,
         steps: run.steps.map(({ memberId, do: task, check }) => ({ memberId, do: task, check })),
       },
@@ -102,8 +103,8 @@ export class Engine {
     const mentioned = findMentions(text, this.store.members(roomId).filter((m) => m.enabled));
     if (mentioned.length > 1 && EVERYONE.some((w) => text.includes(`@${w}`))) this.everyone(roomId);
     else if (room.mode === 'free') this.talk(roomId, mentioned[0]?.id);
+    else if (room.mode === 'auto' && mentioned.length < 2) this.task(roomId, mentioned[0]?.id);
     else if (mentioned.length) this.#begin(roomId, { steps: mentioned.slice(0, room.maxTurns).map((m) => ({ memberId: m.id })) });
-    else if (room.mode === 'auto') this.task(roomId);
     else {
       // Manual mode: one AI answers, unless someone is still due to speak.
       const { run } = this.#state(roomId);
@@ -156,8 +157,19 @@ export class Engine {
     } catch (e) { console.error(e); }
   }
 
-  /** The AIs split the work themselves, in at most maxTurns turns. */
-  task(roomId) { this.#begin(roomId, { steps: [{ memberId: null }], limit: this.store.room(roomId).maxTurns }); }
+  /**
+   * One AI leads the work, in at most maxTurns turns. Without a name it is
+   * whoever led the work that is still open, or else the first member.
+   */
+  task(roomId, leadId = this.#state(roomId).leadId ?? null) {
+    this.#begin(roomId, { lead: true, steps: [{ memberId: leadId, lead: true }], limit: this.store.room(roomId).maxTurns });
+  }
+
+  /** The user wants to hear the others on what was said last. */
+  discuss(roomId) { this.#begin(roomId, { lead: true, steps: [{ memberId: null, lead: true, discuss: true }], limit: Math.max(3, this.store.room(roomId).maxTurns) }); }
+
+  /** Goes on with a task that stopped at the limit. Its last speaker was the lead. */
+  goOn(roomId) { this.task(roomId, this.store.contextMessages(roomId, 0).findLast((m) => m.authorType === 'ai')?.memberId); }
 
   /** The AIs talk among themselves until they are done, in at most talkTurns turns. */
   talk(roomId, firstId = null) { this.#begin(roomId, { free: true, steps: [{ memberId: firstId }], limit: this.store.room(roomId).talkTurns }); }
@@ -170,7 +182,7 @@ export class Engine {
     const last = this.store.contextMessages(roomId, 0).findLast((m) => m.authorType === 'ai');
     const room = this.store.room(roomId);
     const step = { memberId: null, not: last?.memberId, check: true, do: room.work ? '最新做好的东西' : '独立检查最新的内容，改正后重新交付' };
-    this.#begin(roomId, { steps: [step], limit: room.work ? room.maxTurns : 1, planned: true });
+    this.#begin(roomId, { steps: [step], limit: room.work ? room.maxTurns : 1 });
   }
 
   speak(roomId, memberId) { this.#begin(roomId, { steps: [{ memberId }] }); }
@@ -218,10 +230,10 @@ export class Engine {
   idle(roomId) { return this.#state(roomId).chain; }
 
   // A new run replaces the old one. The current speaker finishes first.
-  #begin(roomId, { steps, limit = 1, everyone = false, free = false, planned = false }) {
+  #begin(roomId, { steps, limit = 1, everyone = false, free = false, lead = false }) {
     const run = {
       steps: steps.map((x) => ({ do: '', check: false, files: null, ...x })),
-      limit, everyone, free, silent: 0, index: 0, planned, done: '', writer: null, paused: false, partialId: null, failed: new Set(),
+      limit, everyone, free, lead, plan: null, handed: 0, silent: 0, index: 0, writer: null, paused: false, partialId: null, failed: new Set(),
     };
     this.#state(roomId).run = run;
     this.#schedule(roomId, run);
@@ -255,7 +267,8 @@ export class Engine {
       }
       step.memberId = member.id;
       const outcome = await this.#turn(roomId, run, step, member);
-      if (outcome.made && !run.free) await this.#next(roomId, run, step, member, outcome);
+      if (outcome.after) this.#continue(roomId, run, outcome.after);
+      else if (outcome.made && !run.free) await this.#next(roomId, run, step, member, outcome);
       if (outcome.talk) await this.#follow(roomId, run, member, outcome.talk);
       if (outcome === 'aborted') return; // the step is taken again after resume
       if (outcome.left) {
@@ -282,6 +295,7 @@ export class Engine {
   async #next(roomId, run, step, member, { changed, redo }) {
     const note = (text) => this.#post(roomId, { authorType: 'system', authorName: '系统', text });
     if (changed && !step.check) run.writer = member.id;
+    else if (run.lead && step.looks && run.writer !== member.id) run.writer = null;
     const left = run.limit - run.steps.length;
     const last = run.index === run.steps.length - 1;
     if (step.check && redo) {
@@ -298,6 +312,40 @@ export class Engine {
         run.steps.push({ memberId: checker.id, not: member.id, do: '做好的东西', check: true, files: null });
       } else if (run.limit > 1) note('做好了，但发言次数用完或没有别的 AI，所以没有人检查过。');
     }
+  }
+
+  /** What a lead's reply means for the run. Decided before the reply is shown, because it may be the result. */
+  async #decide(roomId, run, member, { text, names, hand, user, unfinished }, changed) {
+    if (changed) run.writer = member.id;
+    else if (run.writer !== member.id) run.writer = null; // the lead has looked at it
+    const left = run.limit - run.steps.length;
+    const others = (await this.#ready(roomId, run)).filter((m) => m.id !== member.id);
+    const back = { memberId: member.id, lead: true };
+    const more = '点“接着做”再来一轮。';
+    if (user) return { open: true };
+    const named = [...new Set(names)].map((n) => others.find((m) => m.name === n)).filter(Boolean);
+    if (hand && named.length && left > 0 && run.handed < MAX_HANDOVERS) {
+      run.handed++;
+      return { open: true, steps: [{ memberId: named[0].id, lead: true, took: member.name }] };
+    }
+    if (named.length && left > 1) {
+      const looks = /检查|核对|复查|审/.test(text);
+      return { open: true, steps: [...named.slice(0, left - 1).map((m) => ({ memberId: m.id, report: member.name, looks })), back] };
+    }
+    if (named.length || unfinished) return { open: true, note: left < 2 ? `到 ${run.limit} 次发言的上限了，还没全部做完。${more}` : `还没全部做完，先停在这里。${more}` };
+    if (run.writer === member.id) { // nobody checks their own work
+      const checker = others.find((m) => m.adapter !== member.adapter) ?? others[0];
+      if (checker && left > 1) return { open: true, steps: [{ memberId: checker.id, report: member.name, check: true, looks: true }, back] };
+      return { done: true, note: '做好了，但发言次数用完或没有别的 AI，所以没有人检查过。' };
+    }
+    return { done: true };
+  }
+
+  #continue(roomId, run, { steps = [], note, open }) {
+    run.steps.push(...steps.map((x) => ({ do: '', check: false, files: null, ...x })));
+    if (note) this.#post(roomId, { authorType: 'system', authorName: '系统', text: note });
+    const s = this.#state(roomId);
+    if (s.run === run) s.leadId = open ? steps.findLast((x) => x.lead)?.memberId ?? run.steps[run.index].memberId : null;
   }
 
   /** Who should put things right: the one who made them, or else anyone who can. */
@@ -355,7 +403,8 @@ export class Engine {
     }
     const ready = await this.#ready(roomId, run);
     const busy = new Set([step.not, ...run.steps.map((x) => x.memberId)]);
-    return ready.find((m) => !busy.has(m.id)) ?? ready.find((m) => m.id !== step.not) ?? ready[0] ?? null;
+    const author = step.check && this.store.member(step.not ?? null)?.adapter; // another company has other blind spots
+    return (author && ready.find((m) => !busy.has(m.id) && m.adapter !== author)) || (ready.find((m) => !busy.has(m.id)) ?? ready.find((m) => m.id !== step.not) ?? ready[0] ?? null);
   }
 
   async #turn(roomId, run, step, member) {
@@ -377,13 +426,23 @@ export class Engine {
       const room = this.store.room(roomId);
       if (!room) return 'aborted';
       const team = await this.#ready(roomId, run);
-      const planning = run.index === 0 && run.limit > 1 && team.length > 1 && !run.free && !(run.planned && step.check);
-      if (planning) { run.steps.length = 1; step.do = ''; run.planned = false; } // a retry plans again
-      const recent = this.store.contextMessages(roomId, room.summaryUpto);
+      const leading = !!step.lead && run.limit > 1 && team.length > 1;
+      if (step.report) step.instead ??= member.name; // whom the lead asked, if somebody else takes over
+      let recent = this.store.contextMessages(roomId, room.summaryUpto);
+      if (step.report) {
+        // Those who got work in the same round think for themselves; only the lead sees all of it.
+        const asked = recent.findLastIndex((m) => m.authorName === step.report);
+        recent = recent.filter((m, i) => i <= asked || m.authorType !== 'ai');
+      }
       const company = (m) => this.adapters.get(m.adapter).company ?? '其他';
       const mixed = new Set(team.map(company)).size > 1;
       const companies = mixed && team.map((m) => `${m.name}（${company(m)}）`).join('、');
       const names = team.map((m) => m.name);
+      // What each can really do here, so the lead gives work to whoever suits it.
+      const able = (m) => {
+        const a = this.adapters.get(m.adapter);
+        return `${m.name}（${[a.company, room.work && this.copies && a.work && '能写文件', room.web && a.web && '能上网查资料', a.reads && `能看${a.reads}`, a.free && '用免费额度'].filter(Boolean).join('，')}）`;
+      };
       // In a talk everybody reads a file once.
       if (run.free && run.steps.slice(0, run.index).some((x) => x.memberId === member.id)) step.files = [];
       const web = room.web && !!adapter.web;
@@ -397,14 +456,14 @@ export class Engine {
         this.#changed(roomId);
       }
       const changed = [...new Set(recent.filter((m) => m.changes && !m.changes.undone).reverse().flatMap((m) => m.changes.files.filter((f) => f.after).map((f) => f.path)))];
-      const checksFiles = works && step.check;
+      const checksFiles = works && step.check && !run.lead;
       const folder = works ? { dir: room.workDir, ...describeFolder(room.workDir, work ? [] : changed) } : null;
       const workTeam = works ? team.filter((m) => this.adapters.get(m.adapter).work).map((m) => m.name) : [];
       const request = buildRequest({
         room, member, step, recent,
-        steps: run.steps, index: run.index, done: run.done,
+        plan: run.plan,
         members: this.store.members(roomId),
-        plan: planning ? { limit: run.limit, team: names, companies, workers: workTeam.length ? workTeam : null } : null,
+        lead: leading ? { turn: run.index + 1, limit: run.limit, team: names, abilities: team.map(able).join('、'), mixed, workers: workTeam.length ? workTeam : null, plan: run.plan, discuss: step.discuss, took: step.took, handed: run.handed } : null,
         talk: run.free ? { limit: run.limit, turn: run.index + 1, team: names, companies } : null,
         work, folder, workTeam,
         web, webTeam: room.web ? team.filter((m) => this.adapters.get(m.adapter).web).map((m) => m.name) : [],
@@ -414,7 +473,7 @@ export class Engine {
       let raw = '';
       let sent = 0; // how much of the visible text was passed on
       const show = () => {
-        const visible = run.free ? readTalk(raw).text : checksFiles ? readResult(raw).text : this.#visible(raw, planning && (() => this.#plan(roomId, run, raw, team, member)));
+        const visible = run.free ? readTalk(raw).text : checksFiles ? readResult(raw).text : leading ? readLead(raw).text : raw.trimStart();
         if (visible.length <= sent) return;
         const text = visible.slice(sent);
         const first = live.phase !== 'replying';
@@ -433,23 +492,26 @@ export class Engine {
         onDelta: (t) => { raw += t; show(); },
       });
       raw = reply.text;
-      if (planning) this.#plan(roomId, run, raw, team, member);
       const talk = run.free && readTalk(raw);
       const changes = this.#changes(roomId, run);
       const result = checksFiles && !talk && readResult(raw);
-      const text = (talk ? talk.text : result ? result.text : this.#visible(raw).trim()) || (changes ? '改好了。' : '');
+      const lead = leading && readLead(raw);
+      const text = (talk ? talk.text : result ? result.text : lead ? lead.text || (lead.plan ? '计划在上面，开始做。' : '') : raw.trim()) || (changes ? '改好了。' : '');
       if (!text && talk && run.index > 0) return { talk }; // nothing to add this time
       if (!text) throw new AdapterError('failed', '没有返回内容');
-      const shared = run.steps.length > 1;
+      const after = lead ? await this.#decide(roomId, run, member, lead, !!changes) : null;
+      const began = !run.plan;
+      if (lead?.plan) run.plan = lead.plan;
       s.live = null;
       this.#post(roomId, {
         authorType: 'ai', authorName: member.name, memberId: member.id, model: reply.model ?? model,
         text: reply.sources ? `${text}\n\n查过的网页：${reply.sources}` : text,
-        kind: step.check && !result?.redo ? 'conclusion' : '',
-        plan: planning && shared ? run.steps.map((x) => ({ name: this.store.member(x.memberId)?.name ?? '', do: x.do, check: x.check, done: x.done })) : null,
+        kind: lead ? (after.done && run.index > 0 ? 'conclusion' : '') : step.check && !run.lead && !result?.redo ? 'conclusion' : '',
+        // Shown where it was made and where the work stopped; in between it is above the input box.
+        plan: lead && run.plan && (began || !after.steps) ? { steps: run.plan } : null,
         changes, tokensIn: reply.tokensIn, tokensOut: reply.tokensOut,
       });
-      return { talk, made: works, changed: !!changes, redo: !!result?.redo };
+      return { talk, after, made: works, changed: !!changes, redo: !!result?.redo };
     } catch (e) {
       s.live = null;
       if (live.text.trim()) {
@@ -470,30 +532,6 @@ export class Engine {
       this.#changed(roomId);
       this.emit({ type: 'adapters' });
     }
-  }
-
-  /** The reply without the plan block. `onPlan` runs once the block is complete. */
-  #visible(raw, onPlan) {
-    const t = raw.trimStart();
-    if (PLAN_START.startsWith(t.slice(0, PLAN_START.length))) {
-      const end = t.indexOf(PLAN_END);
-      if (end < 0) return '';
-      onPlan?.();
-      return t.slice(end + PLAN_END.length).trimStart();
-    }
-    return t;
-  }
-
-  /** Adds the steps the first speaker planned. */
-  #plan(roomId, run, raw, team, member) {
-    if (run.planned) return;
-    const steps = parsePlan(raw, { team, first: member, limit: run.limit });
-    if (!steps) return; // no usable plan: the reply stands on its own
-    run.planned = true;
-    run.steps[0].do = steps[0].do;
-    run.steps[0].done = run.done = steps[0].done;
-    run.steps.push(...steps.slice(1));
-    this.#changed(roomId);
   }
 
   /** Folds older messages into the room summary once there are enough of them. */

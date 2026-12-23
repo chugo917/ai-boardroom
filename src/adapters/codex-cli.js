@@ -102,6 +102,7 @@ export function createCodexCli({ cwd, exe, exeArgs = [] }) {
     id: 'codex-cli',
     label: 'GPT（ChatGPT 会员，经 Codex）',
     company: 'OpenAI',
+    reads: '图片',
     models,
     summaryModel: null,
 

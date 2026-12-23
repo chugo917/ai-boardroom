@@ -23,10 +23,12 @@ export function createSimulated({ thinkMs = 700, charMs = 25 } = {}) {
     summaryModel: null,
     scripted: true,
     async status() { return { state: 'online', detail: '固定台词，不是真实 AI' }; },
-    async generate({ plan, signal, onDelta }) {
-      const steps = plan?.team.slice(0, plan.limit).map((who, i, all) =>
-        ({ who, do: i === 0 ? '列出要点' : i === all.length - 1 ? '检查遗漏和错误' : '估算成本', check: i > 0 && i === all.length - 1 }));
-      const text = `${steps ? `<plan>${JSON.stringify(steps)}</plan>\n` : ''}【模拟】${LINES[turn++ % LINES.length]}`;
+    async generate({ lead, signal, onDelta }) {
+      const line = `【模拟】${LINES[turn++ % LINES.length]}`;
+      const helpers = lead?.turn === 1 ? lead.team.slice(1, lead.limit - 1) : [];
+      const text = !lead ? line
+        : helpers.length ? `<plan>\n[ ] 列出要点（${helpers.join('、')}）\n[ ] 汇总（${lead.team[0]}）\n</plan>\n${line}\n\n${helpers.map((n) => `@${n} 你来估算成本。`).join('\n')}\n<next>${helpers.join('、')}</next>`
+          : `${lead.plan ? `<plan>\n${lead.plan.map((p) => `[x] ${p.text}`).join('\n')}\n</plan>\n` : ''}${line}\n<next>完成</next>`;
       await wait(thinkMs, signal);
       for (const ch of text) {
         await wait(charMs, signal);

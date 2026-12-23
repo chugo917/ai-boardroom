@@ -24,10 +24,10 @@ const ASSETS = {
   '/style.css': ['style.css', 'text/css'],
 };
 
-// Members start equal. Who does what is decided per task, by the AIs.
+// One of each company: they differ in what they are good at and what they miss.
+// Who does what is decided per task, by the AIs.
 const NEW_ROOM = [
-  { name: 'Claude-A', adapter: 'claude-code', model: 'sonnet' },
-  { name: 'Claude-B', adapter: 'claude-code', model: 'sonnet' },
+  { name: 'Claude', adapter: 'claude-code', model: 'sonnet' },
   { name: 'GPT', adapter: 'codex-cli', model: 'default' },
   { name: 'Gemini', adapter: 'gemini', model: 'gemini-helium' },
 ];
@@ -154,7 +154,7 @@ export function createApp({ store, adapters, copies = null, workBase = null, bac
       if (!store.unsentFile(Number(id))) throw new HttpError(404, '文件不存在或已经发送');
       store.deleteFile(Number(id));
     }],
-    ['POST', /^\/api\/rooms\/(\d+)\/(task|talk|everyone|check|pause|resume|stop)$/, ([id, action]) => { engine[action](needRoom(id).id); }],
+    ['POST', /^\/api\/rooms\/(\d+)\/(task|discuss|goOn|talk|everyone|check|pause|resume|stop)$/, ([id, action]) => { engine[action](needRoom(id).id); }],
 
     // Claude Code asks here for a permission. The token is known only to the turn that is running.
     ['POST', /^\/api\/permission\/([\w-]+)$/, async ([token], body) => {
