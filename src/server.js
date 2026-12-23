@@ -323,7 +323,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const store = new Store(path.join(dataDir, 'boardroom.db'));
   store.deleteUnsentFiles();
   const { server } = createApp({
-    store, backups: keepBackups(store.db, backupDir), adapters: createAdapters({ cwd, dataDir }),
+    store, backups: process.env.BOARDROOM_BACKUP ? keepBackups(store.db, backupDir) : null, // off unless a folder is given
+    adapters: createAdapters({ cwd, dataDir }),
     copies: path.join(dataDir, 'undo'), workBase: process.env.BOARDROOM_WORK || path.join(homedir(), 'AI Boardroom'),
   });
   server.on('error', async (e) => {
