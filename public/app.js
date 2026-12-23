@@ -752,6 +752,8 @@ $('composer').addEventListener('submit', attempt(async (e) => {
   const roomId = S.room.id;
   const files = attached();
   const text = input.value.trim() || '请看看这些文件，告诉我重点和问题。';
+  // "Do it" is all the user should have to say. If they refuse, it is still sent, as talk.
+  if (S.room.mode === 'auto' && !S.room.work && canWork() && GO.test(text) && !/[?？吗]/.test(text)) await allowWork();
   waitingFiles.delete(roomId);
   endVoice();
   input.value = '';
@@ -886,6 +888,7 @@ $('turns-less').onclick = () => saveRoom({ [turnCap().key]: turnCap().value - 1 
 $('turns-more').onclick = () => saveRoom({ [turnCap().key]: turnCap().value + 1 });
 $('web').onchange = (e) => saveRoom({ web: e.target.checked });
 /** Asks once per room; false if the user says no. */
+const GO = /去做|动手做|做出来|开始做|帮我做[一个份张出]/;
 async function allowWork() {
   if (!await confirmed('让 AI 在这个聊天室里动手做东西？', '会为这个聊天室建一个专用文件夹。AI 可以在里面新建和修改文件，每次改动都会列出来，可以撤销。运行命令、删除文件、打开网页，或者碰文件夹外面的东西，每次都要你点“允许”。做完会换一位检查，有问题就改，直到通过或到发言上限。动手比聊天更耗 Claude 额度。', '打开', false)) return false;
   await saveRoom({ work: true, mode: 'auto' });
