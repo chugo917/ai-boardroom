@@ -310,7 +310,7 @@ function renderMessages() {
     const steps = S.messages.slice(from, i);
     // Of the latest one only the work is folded, not what they said before it.
     const work = steps.findIndex((x) => x.plan || x.changes);
-    const folded = m !== latest ? steps : work < 0 ? [] : steps.slice(work);
+    const folded = m !== latest ? steps : work < 0 ? [] : steps.slice(work + (steps[work].stance ? 1 : 0)); // its answer to the others stays too
     if (folded.some((x) => x.authorType === 'ai')) for (const x of folded) led.set(x, { id: m.id, steps: folded });
   });
   const newest = S.messages.findLast((m) => m.authorType === 'ai');

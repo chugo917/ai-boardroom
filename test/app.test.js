@@ -620,6 +620,8 @@ test('a room and its unused work folder are named after the first request', asyn
   assert.equal(titleOf('@Claude-A 你好'), '你好');
   const base = mkdtempSync(path.join(tmpdir(), 'boardroom-'));
   const old = makeFolder(base, { id: 7, name: '新聊天室' });
+  writeFileSync(path.join(makeFolder(base, { id: 8, name: 'x' }), 'a.txt'), 'a');
+  assert.equal(path.basename(makeFolder(base, { id: 8, name: 'x' })), '8 x (2)'); // not into the files of a deleted room
   const now = renameFolder(old, { id: 7, name: '一个记账网页' });
   assert.deepEqual(readdirSync(base), ['7 一个记账网页']);
   writeFileSync(path.join(now, 'a.txt'), 'x');
