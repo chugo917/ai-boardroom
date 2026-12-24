@@ -15,10 +15,10 @@ export class WorkError extends Error {}
 /** Makes the folder for a room and returns its path. */
 export function makeFolder(base, room) {
   const name = room.name.replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 30).replace(/[. ]+$/, '');
-  // A deleted room leaves its files, and its number is used again: never start in somebody else's files.
+  // A deleted room leaves its files, and its number is used again: never start among them.
   const first = path.join(base, `${room.id} ${name || '聊天室'}`);
   let dir = first;
-  for (let i = 2; existsSync(dir) && readdirSync(dir).length; i++) dir = `${first} (${i})`;
+  for (let n = 2; existsSync(dir) && readdirSync(dir).length; n++) dir = `${first} (${n})`;
   mkdirSync(dir, { recursive: true });
   return dir;
 }
