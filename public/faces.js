@@ -28,7 +28,9 @@ export function face({ color, part = 'round', state = '', size = 38 }) {
   n.innerHTML = `<svg viewBox="0 0 40 40"><g class="body">${BODY[part]}</g>
     <g class="eyes"><circle cx="13.500" cy="18.500" r="4.600"/><circle cx="26.500" cy="18.500" r="4.600"/></g>
     <g class="pupils"><circle cx="13.900" cy="18.900" r="2.300"/><circle cx="26.900" cy="18.900" r="2.300"/></g>
+    <g class="brows"><path d="M9.500 11.500l7 2.600M30.500 11.500l-7 2.600"/></g><g class="raised"><path d="M9.500 11q4-2.600 8 0M22.500 11q4-2.600 8 0"/></g>
+    <g class="glad"><path d="M9.500 19.500q4-5 8 0M22.500 19.500q4-5 8 0"/></g>
     <g class="lids"><path d="M9.500 19q4 3 8 0M22.500 19q4 3 8 0"/></g>
-    <g class="lines"><g class="mouth">${MOUTH[part]}</g><ellipse class="talk" cx="20" cy="28.500" rx="4.500" ry="3.200"/></g></svg>`;
+    <g class="lines"><g class="mouth">${MOUTH[part]}</g><path class="frown" d="M14.500 29.500q5.500-4 11 0"/><ellipse class="talk" cx="20" cy="28.500" rx="4.500" ry="3.200"/></g></svg>`;
   return n;
 }

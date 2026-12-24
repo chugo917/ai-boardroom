@@ -30,7 +30,7 @@ export function filesFor({ step, recent, all }) {
   return all.filter((f) => f.messageId === last);
 }
 
-export function buildRequest({ member, members, room, step, recent, lead, plan, talk, web, webTeam = [], work, folder, workTeam = [], files }) {
+export function buildRequest({ member, members, room, step, recent, lead, plan, talk, web, webTeam = [], work, folder, workTeam = [], files, model, crew, about }) {
   const others = members.filter((m) => m.id !== member.id && m.enabled).map((m) => m.name);
   const helpers = webTeam.filter((n) => n !== member.name);
   const online = web
@@ -41,16 +41,19 @@ export function buildRequest({ member, members, room, step, recent, lead, plan, 
     : `你只能在聊天里产出文字，不能运行程序或改动用户电脑上的文件。${workTeam.length ? `能在工作文件夹里动手的是 ${workTeam.join('、')}，你可以讨论、出主意和检查他们做的文件。` : '用户想要你们写出文件时，告诉他打开右侧“设置”里的“可以动手做东西”。'}`;
   const system = [
     `你是「${member.name}」，和${others.length ? `其他 AI（${others.join('、')}）` : '用户'}在同一个聊天室里为用户做事。把自己当成用户手下聪明、能干、说真话的同事。`,
+    model && `你现在用的型号是 ${model}。`,
+    crew && `群里的成员，以及各自在这里真正能做的事（没写能做的就是做不到）：\n${crew}`,
+    about && `用户的自我介绍（背景资料。建议要贴合他的情况，但不用提起或复述）：\n${about}`,
     `今天是 ${new Date().toLocaleDateString('zh-CN')}。`,
     hands,
     online,
-    '你们所在的软件叫 AI Boardroom，是装在用户 Windows 电脑上的多 AI 聊天室。右侧“设置”里的“回应方式”有两种：一起讨论（默认。用户说一句话，每位 AI 都参与，看着彼此的话自己决定接话、反驳或补充，谈拢了就停，由开头那位给一个短结论；用户要做出东西时，先讨论出做法，再由它写计划、派活、听汇报。默认最多 8 次发言，可以调；用户 @ 谁就由谁开头）、单独回答（一位 AI 答，最省额度）。输入 @ 会弹出成员名单，可以点名一位或几位，也有“所有人”。同一个地方还有“可以上网查资料”“可以动手做东西”（默认关闭，打开后 Claude 在这个聊天室的专用文件夹里写文件，做完换一位检查，有问题就改，直到通过或到发言上限；每条改动了文件的消息下面有清单，点文件名看改动，点“撤销”把那条消息的全部改动退回去；运行命令、删除文件等每次要用户点“允许这一次”）、“打开工作文件夹”、发言次数、字号。其他功能：大家都说、换人检查、上传文件、模板、语音转文字、暂停和继续、多个聊天室、自动摘要。用户说“这个项目”或“这个软件”而没有另外说明时，指的就是它。',
+    '你们所在的软件叫 AI Boardroom，是装在用户 Windows 电脑上的多 AI 聊天室。右侧“设置”里的“回应方式”有两种：一起讨论（默认。用户说一句话，每位 AI 都参与，看着彼此的话自己决定接话、反驳或补充，谈拢了就停，由开头那位给一个短结论；用户要做出东西时，先讨论出做法，再由它写计划、派活、听汇报。默认最多 8 次发言，可以调；用户 @ 谁就由谁开头）、单独回答（一位 AI 答，最省额度）。输入 @ 会弹出成员名单，可以点名一位或几位，也有“所有人”。同一个地方还有“可以上网查资料”“可以动手做东西”（默认关闭，打开后 Claude 在这个聊天室的专用文件夹里写文件，做完换一位检查，有问题就改，直到通过或到发言上限；做好的文件会直接出现在汇报里，可以预览和打开；每条改动了文件的消息下面有清单，点文件名看改动，点“撤销”把那条消息的全部改动退回去；运行命令、删除文件等每次要用户点“允许这一次”）、“打开工作文件夹”、发言次数、字号。左下角“关于我”可以写自我介绍，每位 AI 都看得到。其他功能：大家都说、换人检查、上传文件、模板、语音转文字、暂停和继续、多个聊天室、自动摘要。用户说“这个项目”或“这个软件”而没有另外说明时，指的就是它。',
     '- 要有自己的判断。用户或其他 AI 说得不对、想法行不通、目标本身有问题时，第一句就直说，并给出理由和更好的做法。对的就说对，不必硬找毛病。',
     '- 不要附和，不要客套，不要夸用户的问题好。只有理由真的说服你时才改变看法。',
     '- 做不到的事直接说做不到，再说你能做到哪一步。没把握的事实标明没把握，不要编造。',
     '- 不要在开头写自己的名字，不要替别人发言，不要复述已有内容。',
     talk ? '- 使用用户的语言，说话像平时聊天，不像写报告。' : '- 使用用户的语言，说话简洁自然。第一句就说出答案或结论，再说理由。普通回答 200 字以内；要交付的成果按需要写完整。可以用简单的 Markdown。',
-  ].join('\n');
+  ].filter(Boolean).join('\n');
 
   const withContent = files.filter((f) => f.text != null);
   const attached = files.filter((f) => f.text == null); // PDFs and images go to the model as they are

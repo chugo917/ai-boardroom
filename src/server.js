@@ -11,7 +11,7 @@ import { FileError, MAX_FILE_BYTES, readUpload } from './files.js';
 import { keepBackups, places } from './backup.js';
 import { Store } from './store.js';
 import { RESERVED } from './talk.js';
-import { WorkError, makeFolder, readDiff } from './work.js';
+import { WorkError, findFile, makeFolder, readDiff } from './work.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ASSETS = {
@@ -23,6 +23,16 @@ const ASSETS = {
   '/theme.js': ['theme.js', 'text/javascript'],
   '/style.css': ['style.css', 'text/css'],
 };
+
+// Files the AIs made. They are shown in a frame that is cut off from this app and
+// from the network, because a page an AI wrote can contain any script.
+const SHOWN = {
+  '.html': 'text/html', '.htm': 'text/html', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
+  '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.txt': 'text/plain', '.md': 'text/plain', '.csv': 'text/plain',
+};
+const SHOWN_POLICY = "sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; form-action 'none'; frame-ancestors 'self'";
+// What a double click opens to look at, never something that runs.
+const OPENED = /\.(html?|svg|png|jpe?g|gif|webp|pdf|txt|md|csv|json|docx|xlsx|pptx|mp3|wav|mp4)$/i;
 
 // One of each company: they differ in what they are good at and what they miss.
 // Who does what is decided per task, by the AIs.
@@ -83,6 +93,8 @@ export function createApp({ store, adapters, copies = null, workBase = null, bac
   const routes = [
     ['GET', /^\/api\/health$/, () => ({ app: 'ai-boardroom', backup: backups && { dir: backups.dir, at: backups.at, error: backups.error } })],
     ['GET', /^\/api\/rooms$/, () => store.rooms()],
+    ['GET', /^\/api\/about$/, () => ({ text: store.setting('about') })],
+    ['POST', /^\/api\/about$/, (_, body) => { store.setSetting('about', text(body.text, '介绍', 800, { required: false })); }],
     ['GET', /^\/api\/adapters$/, (_, __, query) => adapterList(query.has('force'))],
     ['POST', /^\/api\/adapters\/([\w-]+)\/login$/, async ([id]) => {
       const a = adapters.get(id);
@@ -164,6 +176,12 @@ export function createApp({ store, adapters, copies = null, workBase = null, bac
       if (!workDir) bad('这个聊天室还没有工作文件夹');
       mkdirSync(workDir, { recursive: true });
       spawn('explorer.exe', [workDir], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
+    }],
+    ['POST', /^\/api\/rooms\/(\d+)\/open-file$/, ([id], body) => {
+      const file = findFile(needRoom(id).workDir, text(body.path, '文件名', 500));
+      if (!file) throw new HttpError(404, '这个文件已经不在了');
+      if (!OPENED.test(file)) bad('这种文件不能从这里打开，请到工作文件夹里看');
+      spawn('explorer.exe', [file], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
     }],
     ['GET', /^\/api\/messages\/(\d+)\/diff$/, ([id], _, query) => {
       const m = needChanges(id);
@@ -261,7 +279,7 @@ export function createApp({ store, adapters, copies = null, workBase = null, bac
         const [file, type] = ASSETS[url.pathname];
         res.writeHead(200, {
           'content-type': `${type}; charset=utf-8`, 'cache-control': 'no-cache',
-          'content-security-policy': "default-src 'self'; img-src data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
+          'content-security-policy': "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
         });
         return res.end(await readFile(path.join(ROOT, 'public', file)));
       }
@@ -271,6 +289,16 @@ export function createApp({ store, adapters, copies = null, workBase = null, bac
         clients.add(res);
         req.on('close', () => clients.delete(res));
         return;
+      }
+      const made = req.method === 'GET' && url.pathname.match(/^\/made\/(\d+)\/(.+)$/);
+      if (made) {
+        let rel;
+        try { rel = decodeURIComponent(made[2]); } catch { bad('地址不对'); }
+        const file = findFile(needRoom(made[1]).workDir, rel);
+        const type = file && SHOWN[path.extname(file).toLowerCase()];
+        if (!type) throw new HttpError(404, '没有这个文件');
+        res.writeHead(200, { 'content-type': `${type}; charset=utf-8`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'content-security-policy': SHOWN_POLICY });
+        return res.end(await readFile(file));
       }
       const upload = req.method === 'POST' && url.pathname.match(/^\/api\/rooms\/(\d+)\/files$/);
       if (upload) {

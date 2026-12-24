@@ -82,6 +82,12 @@ const memberById = (id) => S.members.find((m) => m.id === id);
 const names = () => [...S.members.map((m) => m.name), '所有人'];
 const VERB = { thinking: '正在思考', searching: '正在上网查', working: '正在动手做', replying: '正在回复', summarizing: '正在整理前文', retrying: '连接不顺，正在重试' };
 const phase = () => S.live?.phase;
+/** How a speaker stands to the one it answers: the face it makes, and the words. */
+const MOOD = { 反对: 'against', 同意: 'agree', 补充: 'adds', 改主意: 'changed' };
+const stanceText = ({ kind, to }) => ({ 反对: `不同意 ${to}`, 同意: `同意 ${to}`, 补充: `补充 ${to}`, 改主意: `被 ${to} 说服，改主意了` })[kind];
+const moodOf = (m) => MOOD[m?.stance?.kind] ?? '';
+/** The model that really answered last, because a busy one is replaced. */
+const lastModel = (m) => S.messages.findLast((x) => x.memberId === m.id && x.authorType === 'ai' && x.model)?.model;
 
 // ---- Rooms ----
 
@@ -139,19 +145,81 @@ function processNode(id, steps) {
     el('span', { textContent: `${[...new Set(spoke.map((m) => m.authorName))].join('、')} 的讨论过程，${spoke.length} 条${files.size ? `，改动了 ${files.size} 个文件` : ''}` }), el('span', { className: 'toggle', textContent: open ? '收起' : '展开' }));
   b.dataset.process = id;
   b.setAttribute('aria-expanded', open);
+  const turned = [...new Set(spoke.filter((m) => m.stance?.kind === '改主意').map((m) => m.authorName))];
+  if (turned.length) b.firstChild.append(`，${turned.join('、')}改过主意`);
   return el('li', { className: 'process' }, b);
 }
-/** A conclusion shows its headline first; long reasoning is folded. */
+/** The parts a conclusion can have, each on a line of its own that starts with its name. */
+const PARTS = { 理由: 'why', 同意: 'agree', 还在争: 'against', 还差什么: 'why', 要你决定: 'ask', 下一步: 'why' };
+const PART = /^\s*(?:[-*]\s*)?(?:\*\*)?(理由|同意|还在争|还差什么|要你决定|下一步)(?:\*\*)?\s*[：:]\s*(?:\*\*)?\s*(.*)$/;
+/** A conclusion: the headline, then what they agree on, what not, and what the user has to decide. */
 function verdict(m) {
   const [head, ...rest] = m.text.trim().split(/\n+/);
-  const body = rest.join('\n').trim();
   const headline = head.replace(/^#+\s*/, '').replace(/\*\*|`/g, '').replace(/^结论[：:]\s*/, '');
-  const long = body.length > 700; // a result is there to be read; only fold what fills the screen
+  const free = [];
+  const parts = [];
+  for (const line of m.text.trim().slice(head.length).split('\n')) {
+    const p = line.match(PART);
+    if (p) parts.push([p[1], p[2]]);
+    else if (parts.length) parts.at(-1)[1] += `\n${line}`;
+    else free.push(line);
+  }
+  const body = free.join('\n').trim();
   const card = el('div', { className: 'verdict' }, el('p', { textContent: m.plan ? `${m.authorName}汇报结果` : `${m.authorName}总结的结论` }), el('div', { className: 'headline', textContent: headline }),
-    body && el('div', { className: 'bubble' }, markdown(m.text.trim().slice(head.length), names())));
-  if (S.room.work) card.append(el('button', { type: 'button', className: 'open-result', textContent: '打开工作文件夹', onclick: attempt(() => roomApi('open-folder')) }));
-  if (long) foldable(card, m.id);
+    body && el('div', { className: 'bubble' }, markdown(body, names())),
+    parts.length > 0 && el('dl', {}, ...parts.filter(([, text]) => text.trim()).map(([name, text]) => el('div', { className: PARTS[name] }, el('dt', { textContent: name }), el('dd', { className: 'bubble' }, markdown(text.trim(), names()))))));
+  const made = resultsOf(m);
+  if (made.length) card.append(madeNode(made, m === S.result));
+  if (S.room.work && (made.length || m.plan)) card.append(el('button', { type: 'button', className: 'open-result', textContent: '打开工作文件夹', onclick: attempt(() => roomApi('open-folder')) }));
+  if (rest.join('').length > 900) foldable(card, m.id); // a result is there to be read; only fold what fills the screen
   return card;
+}
+
+// ---- What was made, to see and open here ----
+
+const latestResult = () => S.messages.findLast((m) => m.kind === 'conclusion' && resultsOf(m).length);
+/** The files that were made on the way to this conclusion and are still there, a page first. */
+function resultsOf(m) {
+  const end = S.messages.indexOf(m);
+  let from = end;
+  while (from > 0 && S.messages[from - 1].authorType !== 'user') from -= 1;
+  const files = new Map();
+  for (const x of S.messages.slice(from, end + 1)) if (x.changes && !x.changes.undone) for (const f of x.changes.files) files.set(f.path, f);
+  const rank = (f) => { const i = [/\.html?$/i, /\.(png|jpe?g|gif|webp|svg)$/i, /\.(md|txt|csv|docx|xlsx|pptx|pdf)$/i].findIndex((r) => r.test(f.path)); return i < 0 ? 9 : i; };
+  return [...files.values()].filter((f) => f.after).sort((a, b) => rank(a) - rank(b));
+}
+const madeUrl = (path, version = '') => `/made/${S.room.id}/${path.split(/[\\/]/).map(encodeURIComponent).join('/')}?${version}`;
+const canShow = (path) => /\.(html?|svg|png|jpe?g|gif|webp|md|txt|csv)$/i.test(path);
+const canOpen = (path) => /\.(html?|svg|png|jpe?g|gif|webp|pdf|txt|md|csv|json|docx|xlsx|pptx|mp3|wav|mp4)$/i.test(path);
+/** The file itself. A page runs in a frame that can reach neither this app nor the network. */
+function preview(f) {
+  const url = madeUrl(f.path, f.after?.slice(0, 12));
+  if (/\.html?$/i.test(f.path)) {
+    const frame = el('iframe', { src: url, title: f.path, loading: 'lazy', referrerPolicy: 'no-referrer' });
+    frame.setAttribute('sandbox', 'allow-scripts');
+    return frame;
+  }
+  if (!/\.(md|txt|csv)$/i.test(f.path)) return el('img', { src: url, alt: f.path });
+  const box = el('div', { className: 'bubble text' });
+  fetch(url).then((r) => (r.ok ? r.text() : Promise.reject(new Error('这个文件已经不在了')))).then((t) => { box.replaceChildren(/\.md$/i.test(f.path) ? markdown(t.slice(0, 20000), names()) : el('pre', { textContent: t.slice(0, 20000) })); }).catch((e) => { box.textContent = e.message; });
+  return box;
+}
+const openFile = (path) => attempt(() => roomApi('open-file', { path }));
+function showFile(f) {
+  $('show-title').textContent = f.path;
+  $('show').replaceChildren(preview(f));
+  $('show-open').textContent = /\.html?$/i.test(f.path) ? '在浏览器里打开' : '用电脑上的程序打开';
+  $('show-open').onclick = openFile(f.path);
+  $('show-dialog').showModal();
+}
+function madeNode(files, withPreview) {
+  const main = withPreview && files.find((f) => canShow(f.path));
+  return el('div', { className: 'made' },
+    main && el('div', { className: 'peek' }, preview(main), el('button', { type: 'button', title: `放大看 ${main.path}`, ariaLabel: `放大看 ${main.path}`, onclick: () => showFile(main) })),
+    el('ul', {}, ...files.slice(0, 6).map((f) => el('li', {}, icon('file'), el('span', { textContent: f.path, title: f.path }),
+      canShow(f.path) && el('button', { type: 'button', className: 'link', textContent: '查看', onclick: () => showFile(f) }),
+      canOpen(f.path) && el('button', { type: 'button', className: 'link', textContent: '打开', onclick: openFile(f.path) }))),
+      files.length > 6 && el('li', {}, el('small', { textContent: `还有 ${files.length - 6} 个，在工作文件夹里` }))));
 }
 
 const kb = (n) => (n < 1000 ? `${n} B` : n < 1e6 ? `${Math.round(n / 1000)} KB` : `${(n / 1e6).toFixed(1)} MB`);
@@ -192,18 +260,19 @@ function messageNode(m, previous, fold = false) {
       who && el('button', { className: 'link', textContent: '重试', onclick: attempt(() => api('POST', `/members/${who.id}/speak`)) })));
   }
   const user = m.authorType === 'user';
-  const first = !sameGroup(previous, m);
+  const first = !sameGroup(previous, m) || !!m.stance;
   const name = el('b', { textContent: m.authorName });
   const li = el('li', { className: [m.authorType, first && 'first', m.status, m.kind].filter(Boolean).join(' ') },
-    !user && avatar(m.authorName),
+    !user && avatar(m.authorName, { state: moodOf(m) }),
     el('div', { className: 'content' },
-      !user && first && el('div', { className: 'who' }, name, m.model),
+      !user && first && el('div', { className: 'who' }, name, m.model, m.stance && el('span', { className: `stance ${moodOf(m)}`, textContent: stanceText(m.stance) })),
       m.plan && planNode(m.plan),
       !!m.files?.length && el('ul', { className: 'files' }, ...m.files.map((f) => fileChip(f))),
       m.kind === 'conclusion' && m.status === 'done' ? verdict(m) : el('div', { className: 'bubble' }, markdown(m.text, names())),
       m.changes && changesNode(m),
       el('div', { className: 'stamp' }, m.status === 'sending' ? '正在发送' : clock(m.createdAt), m.status === 'interrupted' && '已中断',
         !user && copyButton(m.text))));
+  if (m.id && m.id === S.arrived) li.classList.add('arrived');
   if (!user) li.style.setProperty('--seat', colorOf(m.authorName));
   if (fold) foldable(li.querySelector('.bubble'), m.id);
   if (m.tokensIn) li.querySelector('.stamp').title = `输入 ${m.tokensIn}，输出 ${m.tokensOut} tokens`;
@@ -232,14 +301,17 @@ function renderMessages() {
   // What led to a result is one line; the result itself is there to be read.
   // The latest discussion stays open: seeing them talk is the point.
   const led = new Map();
+  S.result = latestResult();
   const latest = S.messages.findLast((m) => m.kind === 'conclusion');
   S.messages.forEach((m, i) => {
     if (m.kind !== 'conclusion' || m.status !== 'done') return;
     let from = i;
     while (from > 0 && S.messages[from - 1].authorType !== 'user' && S.messages[from - 1].kind !== 'conclusion') from -= 1;
     const steps = S.messages.slice(from, i);
-    if (m === latest && !steps.some((x) => x.plan || x.changes)) return;
-    if (steps.some((x) => x.authorType === 'ai')) for (const x of steps) led.set(x, { id: m.id, steps });
+    // Of the latest one only the work is folded, not what they said before it.
+    const work = steps.findIndex((x) => x.plan || x.changes);
+    const folded = m !== latest ? steps : work < 0 ? [] : steps.slice(work);
+    if (folded.some((x) => x.authorType === 'ai')) for (const x of folded) led.set(x, { id: m.id, steps: folded });
   });
   const newest = S.messages.findLast((m) => m.authorType === 'ai');
   S.messages.forEach((m, i) => {
@@ -251,6 +323,7 @@ function renderMessages() {
     nodes.push(messageNode(m, previous, m !== newest && m.status === 'done' && m.kind !== 'conclusion' && isLong(m.text)));
   });
   $('messages').replaceChildren(...nodes);
+  S.arrived = null;
   renderEmpty();
   renderLive();
 }
@@ -294,12 +367,13 @@ function renderLive() {
     $('messages').append(node);
     renderEmpty();
   }
+  if (S.live.to && !node.querySelector('.stance')) node.querySelector('.who').append(el('span', { className: 'stance adds', textContent: `在回 ${S.live.to}` }));
   const bubble = node.querySelector('.bubble');
   node.querySelector('.face').className = `face ${phase()}`;
   if (S.live.text) return bubble.replaceChildren(markdown(S.live.text, names()));
   if (!bubble.querySelector('.dots')) bubble.replaceChildren(el('span', { className: 'thinking-text' }, el('span', { className: 'dots' }, el('i'), el('i'), el('i')), el('span', { className: 'elapsed' })));
   const seconds = Math.floor((Date.now() - S.live.since) / 1000);
-  bubble.querySelector('.elapsed').textContent = `${VERB[phase()]}${seconds > 2 ? ` ${seconds} 秒` : ''}`;
+  bubble.querySelector('.elapsed').textContent = `${S.live.to && phase() === 'thinking' ? `在想怎么回 ${S.live.to}` : VERB[phase()]}${seconds > 2 ? ` ${seconds} 秒` : ''}`;
 }
 setInterval(() => { if (S.live && !S.live.text) renderLive(); }, 1000);
 
@@ -318,6 +392,19 @@ function step(member, state, title = '') {
     el('span', { textContent: state === 'done' && member ? `${member.name} ✓` : member?.name ?? '待定' }));
 }
 
+/** Everybody who takes part, as they are now. Those who listen look at the one who speaks. */
+function stage() {
+  const from = S.messages.findLastIndex((m) => m.authorType === 'user');
+  const said = S.messages.slice(from + 1);
+  const there = S.members.filter((m) => m.enabled && adapterOf(m)?.status.state === 'online');
+  const speaks = there.findIndex((m) => m.id === S.live?.memberId);
+  return el('div', { className: 'stage' }, ...there.map((m, i) => {
+    const now = i === speaks;
+    const mood = moodOf(said.findLast((x) => x.memberId === m.id));
+    return el('span', { className: now ? 'now' : '', title: m.name }, avatar(m.name, { size: 36, state: now ? phase() : `${mood} ${speaks < 0 ? '' : i < speaks ? 'look-right' : 'look-left'}` }));
+  }));
+}
+
 function renderTrack() {
   const { run, live, members } = S;
   const act = (label, action, className = '') => el('button', { type: 'button', textContent: label, className, onclick: attempt(() => roomApi(action)) });
@@ -333,10 +420,11 @@ function renderTrack() {
   const running = run && (run.steps.length > 1 || run.planning || run.paused || live);
   if (running) {
     const now = run.steps[run.index];
+    if (run.lead && !run.paused) parts.push(stage());
     if (run.steps.length > 1 && !run.lead) parts.push(el('div', { className: 'seats' }, ...run.steps.map((s, i) =>
       step(memberById(s.memberId), i < run.index ? 'done' : i === run.index && live ? 'now' : 'next', s.do))));
     parts.push(el('div', { className: 'progress grow' },
-      el('b', { textContent: run.paused ? '已暂停' : live && run.planning && phase() === 'thinking' ? `${live.name}正在想怎么做` : live ? `${live.name}${VERB[phase()]}${live.phase === 'working' && live.doing ? `：${live.doing}` : ''}` : '准备下一位' }),
+      el('b', { textContent: run.paused ? '已暂停' : live && run.planning && phase() === 'thinking' ? `${live.name}正在想怎么做` : live?.to && phase() === 'thinking' ? `${live.name}在想怎么回 ${live.to}` : live ? `${live.name}${VERB[phase()]}${live.phase === 'working' && live.doing ? `：${live.doing}` : ''}` : '准备下一位' }),
       run.talk ? el('span', { className: 'muted', textContent: `大家在讨论，第 ${run.index + 1} 次发言，最多 ${run.limit} 次，谈拢就停。你可以随时插话` })
         : run.lead ? el('span', { className: 'muted', textContent: run.steps.length > 1 ? `第 ${run.index + 1} 次发言，最多 ${run.limit} 次。你可以随时插话` : '小问题直接回答，其他的叫大家一起讨论' })
         : run.steps.length > 1 ? el('span', { className: 'muted', textContent: `第 ${run.index + 1} 步，共 ${run.steps.length} 步${now?.do ? `：${checkLabel(now)}` : ''}` }) : null));
@@ -377,7 +465,7 @@ function renderMembers() {
     const st = memberState(m);
     const li = el('li', { className: m.enabled ? '' : 'off', onpointerdown: (e) => dragMember(e, li) },
       el('button', { className: 'open', title: '点一下修改、替换或移除，按住上下拖动可以换顺序（键盘：Alt+↑/↓）', onclick: () => editMember(m), onkeydown: (e) => nudgeMember(e, m) }, avatar(m.name, { size: 44, state: st.state }),
-        el('span', {}, el('b', { textContent: m.name }), el('small', { className: st.state, textContent: [st.label, st.state === 'online' && modelOf(m)].filter(Boolean).join(' · ') }))),
+        el('span', {}, el('b', { textContent: m.name }), el('small', { className: st.state, textContent: [st.label, st.state === 'online' && (lastModel(m) ?? modelOf(m))].filter(Boolean).join(' · ') }))),
       m.enabled && el('button', { className: 'say', textContent: '发言', title: `让${m.name}现在发言`, disabled: st.state !== 'online', onclick: attempt(() => api('POST', `/members/${m.id}/speak`)) }),
       el('button', { className: 'more', textContent: '⋯', title: '替换或移除', ariaLabel: `替换或移除${m.name}`, onclick: () => editMember(m) }));
     li.dataset.id = m.id;
@@ -548,6 +636,7 @@ const handlers = {
       if (message.authorType === 'user') S.messages = S.messages.filter((m) => m.status !== 'sending');
       if (message.authorType === 'ai') {
         S.live = null;
+        S.arrived = message.id;
         unfolded.add(message.id); // it was read while it was written, so it does not fold under the reader
         if (message.kind === 'conclusion') unfolded.add(`process ${message.id}`);
       }
@@ -900,6 +989,22 @@ $('work').onchange = async (e) => {
   if (!e.target.checked) return saveRoom({ work: false });
   e.target.checked = await allowWork();
 };
+// ---- About the user ----
+async function loadAbout() {
+  S.about = (await api('GET', '/about')).text;
+  $('about').textContent = S.about ? '关于我 ✓' : '关于我：让他们先认识你';
+}
+$('about').onclick = attempt(async () => {
+  await loadAbout();
+  $('about-text').value = S.about;
+  openForm($('about-dialog'), async () => { await api('POST', '/about', { text: $('about-text').value }); await loadAbout(); toast(S.about ? '保存了，他们下次发言就会看到' : '已清空'); });
+});
+$('about-copy').onclick = attempt(async () => {
+  await navigator.clipboard.writeText('根据你对我的了解，用第一人称写一段 300 字以内的自我介绍，给别的 AI 看：我是谁、在做什么、想达到什么、有什么限制、喜欢怎样的回答。只写你确定的，不要写密码、证件、银行、住址、健康这类隐私，也不要写别人的名字。');
+  toast('复制好了，去网页上的 Claude 或 ChatGPT 粘贴');
+});
+attempt(loadAbout)();
+
 $('open-folder').onclick = attempt(() => roomApi('open-folder'));
 async function loadBackup() {
   const { backup } = await api('GET', '/health');

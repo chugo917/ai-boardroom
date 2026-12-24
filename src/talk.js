@@ -5,6 +5,22 @@
 const TAG = '<next>';
 export const ANYONE = '谁都行';
 const AGREED = '谈拢了';
+const STANCE = '<stance>';
+const STANCES = ['反对', '同意', '补充', '改主意'];
+export const STANCE_RULE = `在它前面单独一行，写你对谁是什么态度，只能是下面一种，名字换成真的成员名：
+${STANCE}反对：名字</stance>
+${STANCE}同意：名字</stance>
+${STANCE}补充：名字</stance>
+${STANCE}改主意：名字</stance>  你被他说服，改了自己先前的看法`;
+
+/** Takes the stance out of a reply, which may still be arriving: { raw, stance: { kind, to } or null }. */
+export function readStance(raw) {
+  const m = raw.match(/<stance>\s*@?([^：:<]+?)\s*[：:]\s*@?([^<\n]+?)\s*<\/stance>/);
+  const at = raw.lastIndexOf('<');
+  const whole = at >= 0 && STANCE.startsWith(raw.slice(at)) ? raw.slice(0, at) : raw;
+  return { raw: whole.replace(/\s*<stance>[\s\S]*?(?:<\/stance>|$)/g, ''), stance: m && STANCES.includes(m[1]) ? { kind: m[1], to: m[2] } : null };
+}
+
 export const RESERVED = [ANYONE, AGREED, '讨论', '讨论后动手'];
 
 export function talkInstructions({ team, companies, opener, make, unheard, turn, limit }, me) {
@@ -21,10 +37,11 @@ export function talkInstructions({ team, companies, opener, make, unheard, turn,
     '- 像在群里说话，不超过 120 字，不用标题和列表。',
     waiting.length > 0 && `- 还没说过话的：${waiting.join('、')}。`,
     `- 这是第 ${turn} 次发言，最多 ${limit} 次。`,
-    '最后另起一行，写谁接着说，只能是下面一种：',
+    '最后一行写谁接着说，只能是下面一种：',
     `${TAG}成员名</next>  你想听他回应（${others.join('、')}）`,
     `${TAG}${ANYONE}</next>  还没谈完，谁接都可以`,
     !first && `${TAG}${AGREED}</next>  你接受现在的做法，没有新的理由了。没有新东西要说时，就只写这一行`,
+    STANCE_RULE,
   ].filter(Boolean).join('\n');
 }
 

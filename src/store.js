@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS files (
   text TEXT,
   data BLOB
 );
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS files_by_room ON files (room_id);
 CREATE INDEX IF NOT EXISTS messages_by_room ON messages (room_id, id);
 `;
@@ -59,6 +60,7 @@ const ADDED = [
   ['members', 'position', 'INTEGER NOT NULL DEFAULT 0'], // the order the user put them in
   ['members', 'color', 'INTEGER'], // stays the same when others come and go
   ['messages', 'changes', 'TEXT'], // JSON { copy, files, undone }, what the turn changed in work_dir
+  ['messages', 'stance', 'TEXT'], // JSON { kind, to }, how the speaker stands to the one it answers
   ['rooms', 'run', 'TEXT'], // JSON, the work in progress, so a restart doesn't lose it
   ['messages', 'model', "TEXT NOT NULL DEFAULT ''"], // label of the model that wrote it
   ['messages', 'plan', 'TEXT'], // JSON, on the message that split the work
@@ -76,7 +78,7 @@ const toMember = (m) => m && {
 const toMessage = (m) => m && {
   id: m.id, roomId: m.room_id, authorType: m.author_type, authorName: m.author_name,
   memberId: m.member_id, text: m.text, status: m.status, kind: m.kind, model: m.model, plan: m.plan ? JSON.parse(m.plan) : null,
-  changes: m.changes ? JSON.parse(m.changes) : null,
+  changes: m.changes ? JSON.parse(m.changes) : null, stance: m.stance ? JSON.parse(m.stance) : null,
   tokensIn: m.tokens_in, tokensOut: m.tokens_out, createdAt: m.created_at,
 };
 
@@ -101,6 +103,10 @@ export class Store {
   }
 
   close() { this.db.close(); }
+
+  setting(key) { return this.db.prepare('SELECT value FROM settings WHERE key = ?').get(key)?.value ?? ''; }
+
+  setSetting(key, value) { this.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(key, value); }
 
   // Rooms
   rooms() {
@@ -188,12 +194,12 @@ export class Store {
   }
 
   // Messages
-  addMessage(roomId, { authorType, authorName, memberId = null, text, status = 'done', kind = '', model = '', plan = null, changes = null, tokensIn = null, tokensOut = null }, fileIds = []) {
+  addMessage(roomId, { authorType, authorName, memberId = null, text, status = 'done', kind = '', model = '', plan = null, changes = null, stance = null, tokensIn = null, tokensOut = null }, fileIds = []) {
     const now = Date.now();
     const { lastInsertRowid } = this.db.prepare(`INSERT INTO messages
-      (room_id, author_type, author_name, member_id, text, status, kind, model, plan, changes, tokens_in, tokens_out, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(roomId, authorType, authorName, memberId, text, status, kind, model, plan && JSON.stringify(plan), changes && JSON.stringify(changes), tokensIn, tokensOut, now);
+      (room_id, author_type, author_name, member_id, text, status, kind, model, plan, changes, stance, tokens_in, tokens_out, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(roomId, authorType, authorName, memberId, text, status, kind, model, plan && JSON.stringify(plan), changes && JSON.stringify(changes), stance && JSON.stringify(stance), tokensIn, tokensOut, now);
     this.db.prepare('UPDATE rooms SET updated_at = ? WHERE id = ?').run(now, roomId);
     const claim = this.db.prepare('UPDATE files SET message_id = ? WHERE id = ? AND room_id = ? AND message_id IS NULL');
     for (const id of fileIds) claim.run(lastInsertRowid, id, roomId);

@@ -42,14 +42,26 @@ export function createGemini({ keyFile, switchMs = SWITCH_MS, firstWordMs = FIRS
     return new AdapterError('failed', `Gemini 出错：${String(message || status).slice(0, 300)}`);
   }
 
+  /** The models in the order they would be asked now. */
+  function orderFor(models, first) {
+    const rank = (m) => ((busy.get(m.id) ?? 0) > Date.now() ? 4 : 0) + (m === first ? 0 : m.id === standIn ? 1 : 2);
+    return [...models].sort((a, b) => rank(a) - rank(b));
+  }
+
   return {
     id: 'gemini',
     label: 'Gemini（谷歌免费 key）',
     company: 'Google',
     reads: '图片和 PDF',
     free: true,
-    models: [{ id: 'gemini-helium', label: 'Gemini Helium' }, { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen' }, { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' }, { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite' }],
+    models: [{ id: 'gemini-helium', label: 'Gemini Helium', about: '速度快，适合多步任务和从长资料里找信息' },
+      { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', about: '适合日常编程、看图、分析' },
+      { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash', about: '适合编程和复杂的任务' },
+      { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite', about: '又快又省的轻量型号，适合出点子、写短文案、快速挑错，难的推理不要只靠它' }],
     summaryModel: 'gemini-3.5-flash-lite',
+
+    /** The model that will most likely answer. */
+    using(model) { return orderFor(this.models, this.models.find((m) => m.id === model) ?? this.models[0])[0]; },
 
     async status() {
       if (!key) return { state: 'offline', detail: '还没有连接 Gemini', needsKey: true };
@@ -83,12 +95,23 @@ export function createGemini({ keyFile, switchMs = SWITCH_MS, firstWordMs = FIRS
      * for half a minute. So when one has not begun after a few seconds the next is
      * asked too, and the first to begin gives the answer. The others are stopped.
      */
-    async generate({ model, onDelta, signal, ...request }) {
+    async generate(request) {
+      let began = false;
+      const once = () => this.race({ ...request, onDelta: (t) => { began = true; request.onDelta?.(t); } });
+      try { return await once(); } catch (e) {
+        if (!e.line || began || request.signal?.aborted) throw e;
+        request.onRetry?.();
+        await new Promise((r) => setTimeout(r, switchMs / 2));
+        return once();
+      }
+    },
+
+    async race({ model, onDelta, signal, ...request }) {
       const st = await this.status();
       if (st.state !== 'online') throw new AdapterError(st.state, st.detail);
       const first = this.models.find((m) => m.id === model) ?? this.models[0];
-      const rank = (m) => ((busy.get(m.id) ?? 0) > Date.now() ? 4 : 0) + (m === first ? 0 : m.id === standIn ? 1 : 2);
-      const order = [...this.models].sort((a, b) => rank(a) - rank(b));
+      const order = orderFor(this.models, first);
+      const said = order[0]; // the one the request names as the member's model
       const wait = request.files?.length ? switchMs * 3 : switchMs;
       return new Promise((resolve, reject) => {
         const running = new Map(); // model -> its AbortController
@@ -110,7 +133,7 @@ export function createGemini({ keyFile, switchMs = SWITCH_MS, firstWordMs = FIRS
             clearTimeout(timer);
             for (const [other, s] of running) if (other !== m) s.abort();
           };
-          this.once({ ...request, model: m.id, signal: signal ? AbortSignal.any([signal, stop.signal]) : stop.signal,
+          this.once({ ...request, system: request.system.replaceAll(said.label, m.label).replaceAll(said.about, m.about), model: m.id, signal: signal ? AbortSignal.any([signal, stop.signal]) : stop.signal,
             onDelta: (t) => { if (!winner) win(); if (winner === m) onDelta?.(t); } }).then((reply) => {
             if (!winner) win();
             if (winner === m) resolve({ ...reply, model: m.label });
@@ -186,7 +209,8 @@ export function createGemini({ keyFile, switchMs = SWITCH_MS, firstWordMs = FIRS
         if (slow) throw toError(503, {});
         if (silent) throw new AdapterError('failed', 'Gemini 长时间没有响应');
         if (e instanceof AdapterError) throw e;
-        throw new AdapterError('failed', '连不上 Gemini，请检查网络');
+        console.error(`Gemini ${model}: ${e.cause?.code ?? e.name} ${e.cause?.message ?? e.message}`);
+        throw Object.assign(new AdapterError('failed', '连不上 Gemini，请检查网络'), { line: true });
       } finally {
         clearTimeout(timer);
         clearTimeout(patience);

@@ -60,6 +60,16 @@ input:not([type=radio], [type=checkbox]), dialog textarea, select { width: 100%;
 .face.replying .mouth { display: none; }
 .face.replying .talk { display: block; animation: talk .42s ease-in-out infinite alternate; }
 @keyframes talk { from { transform: scaleY(.35); } to { transform: scaleY(1.15); } }
+.face :is(.brows, .raised, .glad, .frown) { display: none; fill: none; stroke-width: 2.4; stroke-linecap: round; }
+.face :is(.brows, .raised, .glad) { stroke: #fff; }
+.face svg { transition: transform .35s; }
+.face.against :is(.brows, .frown), .face.agree .glad, .face.changed :is(.raised, .talk) { display: block; }
+.face.against .mouth, .face.agree :is(.eyes, .pupils), .face.changed .mouth { display: none; }
+.face.changed .talk { transform: scale(.6, .8); }
+.face:is(.thinking, .searching) svg { transform: rotate(-5deg); }
+.face .pupils { transition: transform .35s; }
+.face.look-right .pupils { transform: translateX(1.7px); }
+.face.look-left .pupils { transform: translateX(-2.4px); }
 .face:is(.limited, .offline) .body { fill: light-dark(#a3a9b7, #4a5162); }
 .face:is(.limited, .offline) :is(.eyes, .pupils) { display: none; }
 .face:is(.limited, .offline) .lids { display: block; }
@@ -131,14 +141,56 @@ li.user .stamp { justify-content: flex-end; }
 .stamp button svg { width: 15px; height: 15px; }
 li:hover > .content > .stamp button, .stamp button:focus-visible { opacity: 1; }
 
-/* The conclusion is what the user came for, so it is the one loud element */
+/* How the speaker stands to the one it answers */
+.stance { border-radius: 20px; padding: 0 9px; font-size: .86rem; line-height: 1.65; background: var(--raised); color: var(--muted); }
+.stance.against { background: light-dark(#fdeae6, #42231d); color: light-dark(#a83a1c, #ffab94); }
+.stance.agree { background: light-dark(#e2f3ea, #17342a); color: light-dark(#1b6b4c, #8fdcb9); }
+.stance.changed { background: light-dark(#fff0cf, #40310f); color: light-dark(#7d5200, #f5cd7a); font-weight: 600; }
+#live { animation: come .28s ease-out; }
+@keyframes come { from { opacity: 0; transform: translateY(10px); } }
+.arrived .stance, .arrived .verdict { animation: pop .4s cubic-bezier(.3, 1.5, .5, 1); }
+@keyframes pop { from { opacity: 0; transform: scale(.94); } }
+.stage { display: flex; gap: 6px; }
+.stage span { display: block; }
+.stage > span { transition: transform .3s; opacity: .8; }
+.stage > .now { transform: scale(1.14); opacity: 1; margin-inline: 3px; }
+
+/* The conclusion is what the user came for: larger words, not a louder colour */
 li.conclusion .content { max-width: none; flex: 1; }
-.verdict { border-radius: 5px 20px 20px 20px; background: light-dark(#0c3f34, #0f4639); color: #f0f8f5; padding: 18px 22px 12px; --line: #ffffff33; --muted: #b9d6cd; --accent: #a9e6d1; }
-.verdict > p { color: #a9e6d1; font-size: .89rem; }
+.verdict { border-radius: 5px 20px 20px 20px; border: 1.5px solid light-dark(color-mix(in oklab, var(--seat) 38%, var(--card)), color-mix(in oklab, var(--seat) 50%, var(--card))); padding: 14px 20px 12px; }
+.verdict > p { color: var(--muted); font-size: .89rem; }
 .verdict .headline { font-size: 1.2rem; line-height: 1.5; font-weight: 600; margin: 2px 0 6px; text-wrap: pretty; }
 .verdict .headline strong { font-weight: inherit; }
 .verdict .bubble { background: none; padding: 8px 0 4px; border-radius: 0; }
-.verdict.folded .bubble { max-height: 118px; overflow: hidden; mask-image: linear-gradient(#000 45%, transparent); }
+.verdict dl { margin: 4px 0 8px; display: grid; gap: 7px; }
+.verdict dl > div { display: grid; grid-template-columns: 5em minmax(0, 1fr); gap: 10px; align-items: baseline; }
+.verdict dt { font-size: .94rem; font-weight: 600; color: var(--muted); }
+.verdict dd { margin: 0; padding: 0; }
+.verdict .agree dt { color: light-dark(#1b6b4c, #8fdcb9); }
+.verdict .against dt { color: light-dark(#a83a1c, #ffab94); }
+.verdict dl > .ask { flex: none; background: light-dark(#fff4dc, #382c12); border-radius: 12px; padding: 8px 12px; margin: 3px -12px 0; }
+.verdict .ask dt { color: light-dark(#7d5200, #f5cd7a); }
+.verdict.folded > .bubble { max-height: 118px; overflow: hidden; mask-image: linear-gradient(#000 45%, transparent); }
+.made { margin: 8px 0 4px; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+.made li { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; }
+.made li + li { border-top: 1px solid var(--line); }
+.made li span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.made svg { width: 17px; height: 17px; color: var(--muted); }
+.peek { position: relative; height: 230px; overflow: hidden; border-bottom: 1px solid var(--line); background: #fff; }
+.peek > iframe { border: 0; width: 200%; height: 200%; transform: scale(.5); transform-origin: 0 0; }
+.peek > img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.peek > .text { height: 100%; overflow: hidden; background: var(--card); border-radius: 0; }
+.peek > button { position: absolute; inset: 0; background: none; border-radius: 0; cursor: zoom-in; }
+.peek > button:hover { background: rgb(20 30 60 / .06); }
+#show-dialog { width: min(1100px, calc(100vw - 32px)); }
+#show-title { overflow-wrap: anywhere; }
+#show { height: 68vh; border: 1px solid var(--line); border-radius: 12px; overflow: auto; background: #fff; }
+#show > iframe { border: 0; width: 100%; height: 100%; display: block; }
+#show > img { max-width: 100%; display: block; margin: auto; }
+#show > .text { background: var(--card); border-radius: 0; min-height: 100%; padding: 14px 18px; }
+#show .text pre { white-space: pre-wrap; }
+#about { align-self: flex-start; margin: 8px 0 0 2px; }
+#about-dialog .notice { font-size: .89rem; background: var(--raised); border-radius: 12px; padding: 10px 14px; margin-bottom: 8px; }
 .bubble.folded { max-height: 11.5em; overflow: hidden; position: relative; }
 .bubble > .unfold { display: block; margin: 6px 0 0 -6px; padding: 3px 6px; background: none; color: var(--accent); font-size: .94rem; }
 .bubble > .unfold:hover { text-decoration: underline; }
@@ -147,9 +199,8 @@ li.user .bubble > .unfold { color: #fff; }
 #messages > .process { justify-content: center; margin-top: 14px; }
 .process button { display: flex; gap: 12px; white-space: normal; text-align: left; border-radius: 14px; padding: 6px 14px; font-size: .94rem; color: var(--muted); }
 .process .toggle { color: var(--accent); flex: none; }
-.verdict > button { background: #ffffff1c; margin: 8px 0 6px; font-size: .94rem; color: inherit; }
+.verdict > button { margin: 8px 0 6px; font-size: .94rem; }
 .verdict > .open-result { margin-right: 8px; }
-.verdict > button:hover { background: #ffffff30; }
 
 .bubble > * + * { margin-top: 7px; }
 .bubble h4 { font-size: 1rem; }

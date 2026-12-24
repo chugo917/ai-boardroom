@@ -25,7 +25,12 @@ export function createSimulated({ thinkMs = 700, charMs = 25 } = {}) {
     async status() { return { state: 'online', detail: '固定台词，不是真实 AI' }; },
     async generate({ lead, talk, signal, onDelta }) {
       const line = `【模拟】${LINES[turn++ % LINES.length]}`;
-      const text = talk ? `${line}\n<next>谈拢了</next>` : lead ? `${line}\n<next>${lead.turn === 1 ? '讨论' : '完成'}</next>` : line;
+      const other = talk ? talk.opener : lead?.team.at(-1);
+      const text = talk ? `${line}\n<stance>反对：${other}</stance>\n<next>谈拢了</next>`
+        : !lead ? line
+          : lead.turn === 1 ? `${line}\n<next>讨论</next>`
+            : lead.talk?.mayEnd ? `【模拟】先做小范围试验，一周后再决定。\n理由：花钱少，错了也来得及改。\n同意：先定最小版本。\n还在争：${other} 觉得成本还是算低了。\n要你决定：你最多愿意先花多少钱？\n<stance>改主意：${other}</stance>\n<next>完成</next>`
+              : `${line}\n<stance>反对：${other}</stance>\n<next>讨论</next>`;
       await wait(thinkMs, signal);
       for (const ch of text) {
         await wait(charMs, signal);

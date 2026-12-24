@@ -32,6 +32,7 @@
     <header><h1>AI Boardroom</h1><button id="theme" class="icon"></button></header>
     <button id="new-room"><svg><use href="#i-plus"/></svg>新建聊天室</button>
     <ul id="room-list"></ul>
+    <button id="about" class="link"></button>
     <section id="usage" aria-label="Claude 额度"></section>
     <p id="backup" hidden></p>
   </nav>
@@ -99,6 +100,24 @@
   <h3 id="diff-title"></h3>
   <div id="diff"></div>
   <div class="actions"><button type="button" class="cancel">关闭</button></div>
+</dialog>
+
+<dialog id="show-dialog">
+  <h3 id="show-title"></h3>
+  <div id="show"></div>
+  <div class="actions"><button type="button" id="show-open" class="primary"></button><button type="button" class="cancel">关闭</button></div>
+</dialog>
+
+<dialog id="about-dialog">
+  <form method="dialog">
+    <h3>关于我</h3>
+    <p class="muted">写给每位 AI 看的，所有聊天室都有效。你在网页上跟他们聊过的，他们在这里看不到。</p>
+    <label>我是谁、在做什么、想达到什么、有什么限制<textarea id="about-text" rows="7" maxlength="800" placeholder="例如：我平时做什么工作，每周有几小时空闲，想做成什么，预算多少，喜欢怎样的回答。"></textarea></label>
+    <p class="notice">不要写密码、证件号、银行资料、住址这类隐私。这段话每次都会发给群里的 AI，谷歌免费版的内容可能被用来改进产品，也可能有人工查看。</p>
+    <p class="muted">懒得写？<button type="button" id="about-copy" class="link">复制一句话</button>，发给你网页上的 Claude 或 ChatGPT，让它帮你总结，再贴回来。</p>
+    <p class="error" role="alert"></p>
+    <div class="actions"><button type="button" class="cancel">取消</button><button class="primary" type="submit">保存</button></div>
+  </form>
 </dialog>
 
 <dialog id="room-dialog">

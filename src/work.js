@@ -1,7 +1,7 @@
 // The folder a room's members may work in: copies for undo, and what changed.
 
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 const SKIP = new Set(['node_modules', '.git', '.venv', '__pycache__']); // can be made again, too big to copy
@@ -47,6 +47,15 @@ export function listFiles(dir) {
   };
   if (existsSync(dir)) walk('');
   return found.sort();
+}
+
+/** The real path of a file in the folder, or null. Nothing outside it is given out, also not through a link. */
+export function findFile(dir, rel) {
+  try {
+    const base = realpathSync(dir);
+    const file = realpathSync(path.join(base, rel));
+    return file.startsWith(base + path.sep) && statSync(file).isFile() ? file : null;
+  } catch { return null; }
 }
 
 const hash = (file) => (existsSync(file) ? createHash('sha256').update(readFileSync(file)).digest('hex') : null);

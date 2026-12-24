@@ -14,7 +14,7 @@ import { KEEP_RECENT, plainSummary } from '../src/context.js';
 import { Engine, findMentions, titleOf } from '../src/engine.js';
 import { readUpload } from '../src/files.js';
 import { readLead } from '../src/lead.js';
-import { readTalk } from '../src/talk.js';
+import { readStance, readTalk } from '../src/talk.js';
 import { backUp, inspect, restore } from '../src/backup.js';
 import { createApp } from '../src/server.js';
 import { diffLines, makeFolder, renameFolder } from '../src/work.js';
@@ -99,6 +99,22 @@ test('a discussion: everyone takes part, they choose who goes on, and it ends wh
   await t.engine.idle(t.room.id);
   assert.match(t.calls[6].prompt, /再讨论一轮/);
   assert.deepEqual(['说<', '说<nex', '说<next>甲', 'a<b'].map((x) => readTalk(x).text), ['说', '说', '说', 'a<b']);
+});
+
+test('they know each other\'s model, the user, and show where they stand', async () => {
+  const lines = ['开头<next>讨论</next>', '太贵\n<stance>反对：甲</stance>\n<next>甲</next>', '你说得对\n<stance>改主意：乙</stance>\n<next>讨论</next>', '<next>谈拢了</next>', '先不做\n理由：贵\n<stance>同意：路人</stance><next>完成</next>'];
+  const seen = [];
+  const t = setup({ behave: (_, n) => lines[n - 1] });
+  Object.assign(t.engine.adapters.get('fake'), { company: '某公司', models: [{ id: 'x', label: '型号X（贵）', about: '擅长算账' }] });
+  t.engine.emit = (e) => { if (e.type === 'delta') seen.push(e.text); if (e.live) seen.push(e.live.text); if (e.live?.to) seen.push(`to ${e.live.to}`); };
+  t.store.setSetting('about', '每周只有 10 小时');
+  t.engine.userMessage(t.room.id, '开店吗');
+  await t.engine.idle(t.room.id);
+  assert.match(t.calls[0].system, /你现在用的型号是 型号X。[^]*- 乙：某公司 的 型号X，擅长算账。除了聊天和检查，还能：没有别的[^]*每周只有 10 小时/);
+  assert.deepEqual(t.tasks().map((m) => m.stance), [null, { kind: '反对', to: '甲' }, { kind: '改主意', to: '乙' }, null]);
+  assert.doesNotMatch(seen.join('') + t.tasks().map((m) => m.text).join(''), /stance|</);
+  assert.ok(seen.includes('to 甲'));
+  assert.deepEqual(['a<st', 'a\n<stance>反', 'a<b'].map((x) => readStance(x).raw), ['a', 'a', 'a<b']);
 });
 
 test('a discussion: nobody ends it before all were heard, and the limit does', async () => {
@@ -496,7 +512,7 @@ test('a lead: what it made itself is checked by the other company before it is d
   await t.go();
   assert.deepEqual(t.said(), ['甲', '丙', '甲', '丙', '甲']);
   assert.deepEqual(t.tasks().map((m) => m.kind), ['', '', '', '', 'conclusion']);
-  assert.match(t.calls[0].prompt, /甲（能写文件）/); // what each can do comes from the connection
+  assert.match(t.calls[0].system, /- 甲：.*还能：写文件\n[^]*- 丙：.*还能：没有别的/); // what each can do comes from the connection
   assert.match(t.calls[1].prompt, /「a.txt」的内容[^]*错的[^]*独立检查[^]*你不能改文件/);
   assert.match(t.calls[2].prompt, /第一行错了/);
   assert.equal(t.engine.snapshot(t.room.id).run, null);
@@ -760,6 +776,9 @@ test('gemini: key check, streaming, limits and pause', async (t) => {
   reply = full;
   await assert.rejects(ask(a), { code: 'limited' });
   assert.equal((await a.status()).state, 'limited');
+  let cuts = 0;
+  reply = (res) => { if (cuts++ < 4) res.destroy(); else answer(res); };
+  assert.equal((await ask(createGemini({ keyFile, switchMs: 300, base: `http://127.0.0.1:${google.address().port}` }), { model: 'gemini-helium' })).text, '你好'); // the line failed once
   assert.equal(nextReset(new Date('2026-12-23T07:30:00Z')), Date.parse('2026-12-23T08:00:00Z'));
 });
 
@@ -804,6 +823,23 @@ test('http: full flow, validation and foreign origins', async (t) => {
   const data = await (await call('GET', `/rooms/${room.id}`)).json();
   assert.deepEqual(data.messages.map((m) => m.authorName), ['用户', '模拟评审']);
   assert.equal(data.messages[1].model, '固定台词');
+
+  await call('POST', '/about', { text: '我是司机' });
+  assert.equal((await (await call('GET', '/about')).json()).text, '我是司机');
+  assert.equal((await call('POST', '/about', { text: 'x'.repeat(801) })).status, 400);
+  const dir = path.join(mkdtempSync(path.join(tmpdir(), 'boardroom-')), 'work');
+  mkdirSync(path.join(dir, '子'), { recursive: true });
+  writeFileSync(path.join(dir, '子', '页 1.html'), '<h1>好</h1>');
+  writeFileSync(path.join(dir, 'a.bat'), 'x');
+  writeFileSync(path.join(dir, '..', 'secret.txt'), 'x');
+  store.updateRoom(room.id, { workDir: dir });
+  const made = (p) => fetch(`http://127.0.0.1:${port}/made/${room.id}/${p}`);
+  const page = await made(encodeURIComponent('子') + '/' + encodeURIComponent('页 1.html'));
+  assert.equal(await page.text(), '<h1>好</h1>');
+  assert.match(page.headers.get('content-security-policy'), /^sandbox allow-scripts; default-src 'none'/);
+  assert.deepEqual([(await made('..%2Fsecret.txt')).status, (await made('a.bat')).status, (await made('%ZZ')).status], [404, 404, 400]);
+  assert.equal((await call('POST', `/rooms/${room.id}/open-file`, { path: 'a.bat' })).status, 400);
+  assert.equal((await call('POST', `/rooms/${room.id}/open-file`, { path: '..\\secret.txt' })).status, 404);
 
   const upload = (name, body, type = 'application/octet-stream') => fetch(`http://127.0.0.1:${port}/api/rooms/${room.id}/files?name=${encodeURIComponent(name)}`, { method: 'POST', headers: { 'content-type': type }, body });
   const file = await (await upload('笔记.txt', '内容')).json();

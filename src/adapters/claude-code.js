@@ -110,7 +110,9 @@ export function createClaudeCode({ cwd, exe, exeArgs = [] }) {
     web: true, // search is part of the subscription
     reads: '图片和 PDF',
     work: true, // can use files, under Claude Code's own permission rules
-    models: [{ id: 'sonnet', label: 'Claude Sonnet' }, { id: 'haiku', label: 'Claude Haiku（省额度）' }, { id: 'opus', label: 'Claude Opus（耗额度）' }],
+    models: [{ id: 'sonnet', label: 'Claude Sonnet', about: '速度和能力均衡，适合写代码、做网页、写长文、分析资料' },
+      { id: 'haiku', label: 'Claude Haiku（省额度）', about: '最快最省，适合简单、量大的活' },
+      { id: 'opus', label: 'Claude Opus（耗额度）', about: '比 Sonnet 强，适合最难的判断和又长又复杂的活，但很耗额度，小事不要给它' }],
     summaryModel: 'haiku',
 
     async status(force = false) {

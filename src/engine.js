@@ -3,7 +3,7 @@ import path from 'node:path';
 import { AdapterError } from './adapters/base.js';
 import { KEEP_RECENT, buildRequest, filesFor, needsSummary, plainSummary, summaryRequest } from './context.js';
 import { MAX_HANDOVERS, readLead, readResult } from './lead.js';
-import { readTalk } from './talk.js';
+import { readStance, readTalk } from './talk.js';
 import { changesSince, describeFolder, describeRequest, keepCopy, renameFolder, undo } from './work.js';
 
 const EVERYONE = ['所有人', 'all'];
@@ -66,7 +66,7 @@ export class Engine {
         talk: !!run.talk, limit: run.limit,
         steps: run.steps.map(({ memberId, do: task, check }) => ({ memberId, do: task, check })),
       },
-      live: live && { memberId: live.memberId, name: live.name, text: live.text, since: live.since, phase: live.phase, doing: live.doing, ask: live.asks[0] && { id: live.asks[0].id, ...live.asks[0].request } },
+      live: live && { memberId: live.memberId, name: live.name, to: live.to, text: live.text, since: live.since, phase: live.phase, doing: live.doing, ask: live.asks[0] && { id: live.asks[0].id, ...live.asks[0].request } },
     };
   }
 
@@ -448,10 +448,16 @@ export class Engine {
     return (author && ready.find((m) => !busy.has(m.id) && m.adapter !== author)) || (ready.find((m) => !busy.has(m.id)) ?? ready.find((m) => m.id !== step.not) ?? ready[0] ?? null);
   }
 
+  /** The model a member most likely answers with now. */
+  #modelOf(member) {
+    const a = this.adapters.get(member.adapter);
+    return a?.using?.(member.model) ?? a?.models.find((m) => m.id === member.model);
+  }
+
   async #turn(roomId, run, step, member) {
     const s = this.#state(roomId);
     const adapter = this.adapters.get(member.adapter);
-    const live = { memberId: member.id, name: member.name, text: '', phase: 'thinking', since: Date.now(), abort: new AbortController(), asks: [], doing: '' };
+    const live = { memberId: member.id, name: member.name, text: '', phase: 'thinking', since: Date.now(), abort: new AbortController(), asks: [], doing: '', to: null };
     const token = randomUUID();
     const model = adapter?.models.find((m) => m.id === member.model)?.label?.replace(/（.*/, '') ?? '';
     s.live = live;
@@ -475,14 +481,21 @@ export class Engine {
         const asked = recent.findLastIndex((m) => m.authorName === step.report);
         recent = recent.filter((m, i) => i <= asked || m.authorType !== 'ai');
       }
+      if (run.talk && run.index > 0) {
+        live.to = recent.findLast((m) => m.authorType === 'ai' && m.authorName !== member.name)?.authorName ?? null;
+        this.#changed(roomId);
+      }
       const company = (m) => this.adapters.get(m.adapter).company ?? '其他';
       const mixed = new Set(team.map(company)).size > 1;
       const companies = mixed && team.map((m) => `${m.name}（${company(m)}）`).join('、');
       const names = team.map((m) => m.name);
-      // What each can really do here, so the lead gives work to whoever suits it.
-      const able = (m) => {
+      // What each is and can really do here, so that work goes to whoever suits it.
+      const describe = (m) => {
         const a = this.adapters.get(m.adapter);
-        return `${m.name}（${[a.company, room.work && this.copies && a.work && '能写文件', room.web && a.web && '能上网查资料', a.reads && `能看${a.reads}`, a.free && '用免费额度'].filter(Boolean).join('，')}）`;
+        const now = this.#modelOf(m);
+        const can = [room.work && this.copies && a.work && '写文件', room.web && a.web && '上网查资料', a.reads && `看${a.reads}`].filter(Boolean);
+        const kind = [a.company, now?.label?.replace(/（.*/, '')].filter(Boolean).join(' 的 ');
+        return `- ${m.name}：${[kind, now?.about ?? a.about].filter(Boolean).join('，')}。除了聊天和检查，还能：${can.join('、') || '没有别的'}`;
       };
       // In a discussion everybody reads a file once.
       if (run.talk && run.steps.slice(0, run.index).some((x) => x.memberId === member.id)) step.files = [];
@@ -504,9 +517,9 @@ export class Engine {
         room, member, step, recent,
         plan: run.plan,
         members: this.store.members(roomId),
-        lead: leading ? { turn: team.length > 1 ? run.index + 1 : run.limit, limit: run.limit, talk: run.talk && { make: run.talk.make, more: this.#room(run, team.length) > 0, mayEnd: this.#mayEnd(run, team), unheard: this.#unheard(run, team).map((m) => m.name) }, team: names, abilities: team.map(able).join('、'), mixed, workers: workTeam.length ? workTeam : null, plan: run.plan, discuss: step.discuss, took: step.took, handed: run.handed } : null,
+        lead: leading ? { turn: team.length > 1 ? run.index + 1 : run.limit, limit: run.limit, talk: run.talk && { make: run.talk.make, more: this.#room(run, team.length) > 0, mayEnd: this.#mayEnd(run, team), unheard: this.#unheard(run, team).map((m) => m.name) }, team: names, mixed, workers: workTeam.length ? workTeam : null, plan: run.plan, discuss: step.discuss, took: step.took, handed: run.handed } : null,
         talk: step.talk ? { limit: run.limit, turn: run.index + 1, team: names, companies, make: run.talk.make, opener: this.store.member(run.steps[0].memberId)?.name ?? names[0], unheard: team.filter((m) => !run.steps.slice(0, run.index).some((x) => x.memberId === m.id)).map((m) => m.name) } : null,
-        work, folder, workTeam,
+        work, folder, workTeam, model: this.#modelOf(member)?.label?.replace(/（.*/, ''), crew: team.map(describe).join('\n'), about: this.store.setting('about'),
         web, webTeam: room.web ? team.filter((m) => this.adapters.get(m.adapter).web).map((m) => m.name) : [],
         files: filesFor({ step, recent, all: this.store.files(roomId) }),
       });
@@ -514,7 +527,8 @@ export class Engine {
       let raw = '';
       let sent = 0; // how much of the visible text was passed on
       const show = () => {
-        const visible = step.talk ? readTalk(raw).text : checksFiles ? readResult(raw).text : leading ? readLead(raw).text : raw.trimStart();
+        const clean = readStance(raw).raw;
+        const visible = step.talk ? readTalk(clean).text : checksFiles ? readResult(raw).text : leading ? readLead(clean).text : raw.trimStart();
         if (visible.length <= sent) return;
         const text = visible.slice(sent);
         const first = live.phase !== 'replying';
@@ -532,7 +546,9 @@ export class Engine {
         onRetry: () => { live.phase = 'retrying'; this.#changed(roomId); },
         onDelta: (t) => { raw += t; show(); },
       });
-      raw = reply.text;
+      const said = readStance(reply.text);
+      raw = step.talk || leading ? said.raw : reply.text;
+      const stance = run.talk && run.index > 0 && names.includes(said.stance?.to) && said.stance.to !== member.name ? said.stance : null;
       const talk = step.talk && readTalk(raw);
       const changes = this.#changes(roomId, run);
       const result = checksFiles && !talk && readResult(raw);
@@ -551,7 +567,7 @@ export class Engine {
         kind: lead ? (after.done && run.index > 0 ? 'conclusion' : '') : step.check && !run.lead && !result?.redo ? 'conclusion' : '',
         // Shown where it was made and where the work stopped; in between it is above the input box.
         plan: lead && run.plan && (began || !after.steps) ? { steps: run.plan } : null,
-        changes, tokensIn: reply.tokensIn, tokensOut: reply.tokensOut,
+        changes, stance, tokensIn: reply.tokensIn, tokensOut: reply.tokensOut,
       });
       return { talk, after, made: works, changed: !!changes, redo: !!result?.redo };
     } catch (e) {
