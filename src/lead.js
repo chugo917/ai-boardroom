@@ -6,7 +6,7 @@ import { ANYONE } from './talk.js';
 // the chat, reads what comes back and decides what is next, until the goal is
 // reached. Each of its messages ends with a small tag that says who goes on.
 
-const PLAN = /^\s*<plan>([\s\S]*?)<\/plan>\s*/;
+const PLAN = /\s*<plan>([\s\S]*?)<\/plan>\s*/g;
 const TAG = '<next>';
 const DONE = '完成';
 const UNFINISHED = '没做完';
@@ -97,12 +97,10 @@ export function leadInstructions({ turn, limit, team, abilities, mixed, workers,
 
 /** Splits a lead's reply, which may still be arriving, into plan, text and what is next. */
 export function readLead(raw) {
-  const block = raw.match(PLAN);
-  const plan = (block?.[1] ?? '').split('\n')
+  const plan = ([...raw.matchAll(PLAN)].at(-1)?.[1] ?? '').split('\n') // it may rewrite the plan while it works; the last one counts
     .map((l) => l.match(/^\s*(?:[-*]|\d+[.、])?\s*\[\s*([xX✓]?)\s*\]\s*(.+)$/)).filter(Boolean)
     .slice(0, 8).map((m) => ({ text: m[2].trim().slice(0, 120), done: !!m[1] }));
-  let rest = block ? raw.slice(block[0].length) : raw;
-  if (!block && /^\s*<(p(l(a(n(>[\s\S]*)?)?)?)?)?$/.test(raw)) rest = ''; // the plan is still arriving
+  const rest = raw.replace(PLAN, '\n\n').replace(/<(p(l(a(n(>[\s\S]*)?)?)?)?)?$/, ''); // the end: a plan that is still arriving
   const at = rest.indexOf(TAG);
   const text = (at < 0 ? rest.replace(/<(n(e(x(t)?)?)?)?$/, '') : rest.slice(0, at)).trim();
   const next = at < 0 ? DONE : rest.slice(at + TAG.length).split('<')[0].trim();

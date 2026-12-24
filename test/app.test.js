@@ -193,6 +193,8 @@ test('a lead: always gets the last word within the limit, and can go on later', 
   await t.engine.idle(t.room.id);
   assert.deepEqual(t.said().slice(3), ['丙', '乙', '丙']);
   assert.match(t.calls[3].prompt, /计划：\n\[ \] 做事/);
+  const twice = readLead('<plan>\n[ ] a\n</plan>\n<plan>\n[x] a\n</plan>\n改好了<next>乙</next>');
+  assert.deepEqual([twice.text, twice.plan, twice.names], ['改好了', [{ text: 'a', done: true }], ['乙']]);
   assert.deepEqual(['<pl', '<plan>\n[ ] a', '<plan>[ ] a</plan>说<ne', 'a<b'].map((x) => readLead(x).text), ['', '', '说', 'a<b']);
 });
 
