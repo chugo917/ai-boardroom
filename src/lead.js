@@ -72,12 +72,12 @@ export function leadInstructions({ turn, limit, team, abilities, mixed, workers,
   if (talk) {
     return [`这件事由你（${me}）开头和收尾。${head}`,
       talk.more ? '你们正在讨论，又轮到你：' : '讨论到这里为止，不再叫人发表看法。比较谁的理由更硬，自己拍板：',
-      '- 先回应最有力的反对意见：他对就明说你改主意了，不对就说为什么。不要和稀泥。',
-      talk.more && `- 还有要紧的分歧${talk.unheard.length ? `，或还有人没说过话（${talk.unheard.join('、')}）` : ''}，就接着讨论：不超过 120 字，不用标题和列表，可以点名谁来回应。`,
-      ...(talk.make ? [`- ${talk.more ? '谈拢了，' : ''}就把谈定的做法变成计划，马上分工开始做：`, ...work] : [`- ${talk.more ? '谈拢了（没有新的理由了）就收尾。' : ''}${verdict}`]),
+      '- 先回应最有力的反对意见：他对就明说你改主意了，不对就说为什么，让他再回应你。不要和稀泥。',
+      talk.more && `- ${talk.mayEnd ? '还有要紧的分歧' : '现在还不是下结论的时候。说完你的回应，把话交给别人'}${talk.unheard.length ? `${talk.mayEnd ? '，或' : '。'}还有人没说过话（${talk.unheard.join('、')}）` : ''}${talk.mayEnd ? '，就接着讨论：' : '。'}不超过 120 字，不用标题和列表，可以点名谁来回应。`,
+      ...(!talk.mayEnd ? [] : talk.make ? [`- ${talk.more ? '谈拢了，' : ''}就把谈定的做法变成计划，马上分工开始做：`, ...work] : [`- ${talk.more ? '谈拢了（没有新的理由了）就收尾。' : ''}${verdict}`]),
       count, ending,
       talk.more && `${TAG}讨论</next>  接着讨论，谁接都可以；想听某一位就把“讨论”换成他的名字，这时不要写计划`,
-      talk.make && tags.work, talk.make ? `${TAG}${DONE}</next>  已经做完了` : `${TAG}${DONE}</next>  有结论了`,
+      talk.mayEnd && talk.make && tags.work, talk.mayEnd && `${TAG}${DONE}</next>  ${talk.make ? '已经做完了' : '有结论了'}`,
     ].filter(Boolean).join('\n');
   }
   const open = '你先开个头：说你自己的立场和理由，不超过 120 字，不用标题和列表。想法行不通，或有明显更好的做法，第一句就说出来。缺用户的信息就按最可能的情况假设，写明假设，不要反问了就停下。不用给完整答案，接下来大家会自己接话、反驳、补充，谈拢了再由你收尾。';

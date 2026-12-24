@@ -82,7 +82,7 @@ test('a lead: plans, hands out work, hears back and closes', async () => {
 
 test('a discussion: everyone takes part, they choose who goes on, and it ends when they agree', async () => {
   const seen = [];
-  const lines = ['我觉得可以。\n<next>讨论</next>', '不行，太贵。<next>甲</next>', '贵在哪？<next>丙</next>', '房租。<next>谈拢了</next>', '先不做，太贵。<next>完成</next>'];
+  const lines = ['我觉得可以。\n<next>讨论</next>', '不行，太贵。<next>甲</next>', '贵在哪？<next>丙</next>', '房租。<next>乙</next>', '<next>谈拢了</next>', '先不做，太贵。<next>完成</next>'];
   const t = setup({ names: ['甲', '乙', '丙'], behave: (_, n) => lines[n - 1] });
   t.engine.emit = (e) => { if (e.type === 'delta') seen.push(e.text); if (e.live) seen.push(e.live.text); };
   t.engine.userMessage(t.room.id, '我想开店');
@@ -97,7 +97,7 @@ test('a discussion: everyone takes part, they choose who goes on, and it ends wh
   assert.equal(t.engine.snapshot(t.room.id).run, null);
   t.engine.discuss(t.room.id);
   await t.engine.idle(t.room.id);
-  assert.match(t.calls[5].prompt, /再讨论一轮/);
+  assert.match(t.calls[6].prompt, /再讨论一轮/);
   assert.deepEqual(['说<', '说<nex', '说<next>甲', 'a<b'].map((x) => readTalk(x).text), ['说', '说', '说', 'a<b']);
 });
 
@@ -110,8 +110,10 @@ test('a discussion: nobody ends it before all were heard, and the limit does', a
     return t;
   };
   const hasty = await run((_, n) => (n === 1 ? '开头<next>讨论</next>' : '同意<next>谈拢了</next>'));
-  assert.deepEqual(hasty.said(), ['甲', '乙', '丙', '甲']);
-  const alone = await run((_, n) => ['开头<next>乙</next>', '你说呢<next>甲</next>', '定了<next>完成</next>', '等等<next>谈拢了</next>', '好<next>完成</next>'][n - 1]);
+  assert.deepEqual(hasty.said(), ['甲', '乙', '丙', '甲', '乙', '甲']); // to agree with the first words does not count
+  assert.doesNotMatch(hasty.calls[3].prompt, /<next>完成/);
+  assert.match(hasty.calls[5].prompt, /<next>完成/);
+  const alone = await run((_, n) => ['开头<next>乙</next>', '你说呢<next>甲</next>', '定了<next>完成</next>', '等等<next>甲</next>', '好<next>完成</next>'][n - 1]);
   assert.deepEqual(alone.said(), ['甲', '乙', '甲', '丙', '甲']); // 丙 was not heard yet
   assert.deepEqual(alone.tasks().map((m) => m.kind), ['', '', '', '', 'conclusion']);
   const endless = await run((req) => (/讨论到这里为止|现在由你收尾/.test(req.prompt) ? '到此<next>完成</next>' : '还有<next>谁都行</next>').replace('谁都行', /开头和收尾/.test(req.prompt) ? '讨论' : '谁都行'));
@@ -119,10 +121,10 @@ test('a discussion: nobody ends it before all were heard, and the limit does', a
   assert.deepEqual([endless.said().at(-1), endless.tasks().at(-1).kind], ['甲', 'conclusion']);
   const three = await run(() => '话<next>讨论</next>', { maxTurns: 3 });
   assert.deepEqual(three.said(), ['甲', '乙', '甲']);
-  const silent = await run((_, n) => ['开头<next>讨论</next>', '不对<next>谁都行</next>', '<next>谈拢了</next>', '好<next>完成</next>'][n - 1]);
-  assert.deepEqual([silent.said(), silent.calls.length], [['甲', '乙', '甲'], 4]); // 丙 had nothing to add
-  const broken = await run((_, n) => { if (n === 2) throw new AdapterError('failed', '坏了'); return n === 1 ? '开头<next>讨论</next>' : n === 3 ? '同意<next>谈拢了</next>' : '好'; });
-  assert.deepEqual(broken.said(), ['甲', '丙', '甲']); // the others go on
+  const silent = await run((_, n) => ['开头<next>讨论</next>', '不对<next>谁都行</next>', '<next>谈拢了</next>', '好<next>讨论</next>', '<next>谈拢了</next>', '好<next>完成</next>'][n - 1]);
+  assert.deepEqual([silent.said(), silent.calls.length], [['甲', '乙', '甲', '甲'], 6]); // 丙 had nothing to add
+  const broken = await run((_, n) => { if (n === 2) throw new AdapterError('failed', '坏了'); return n === 1 ? '开头<next>讨论</next>' : '同意<next>谈拢了</next>'; });
+  assert.deepEqual(broken.said(), ['甲', '丙', '甲', '丙', '甲']); // the others go on
   const left = await run((_, n) => { if (n === 2) throw new AdapterError('failed', '坏了'); return n === 1 ? '开头<next>讨论</next>' : '只有我了'; }, { names: ['甲', '乙'] });
   assert.deepEqual([left.said(), left.tasks().at(-1).kind], [['甲', '甲'], 'conclusion']);
   const t0 = setup({ behave: (_, n) => { if (n === 2) t0.engine.userMessage(t0.room.id, '插一句'); return n > 2 ? '好' : '话<next>讨论</next>'; } });

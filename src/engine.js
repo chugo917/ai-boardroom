@@ -325,8 +325,7 @@ export class Engine {
     const named = [...new Set(names)].map((n) => others.find((m) => m.name === n)).filter(Boolean);
     if (plan) run.talk = null; // now they get to work
     else if (!run.plan && !changed && !hand && !unfinished) {
-      const unheard = run.talk && this.#unheard(run, others).length > 0;
-      if (discuss || named.length || unheard) {
+      if (discuss || named.length || (run.talk && !this.#mayEnd(run, [member, ...others]))) {
         run.talk ??= { make: !!make };
         const next = this.#nextSpeaker(run, others, named[0]);
         if (next) return { open: true, steps: [{ memberId: next.id, talk: true }] };
@@ -369,11 +368,21 @@ export class Engine {
   async #follow(roomId, run, member, { next, agreed }) {
     const ready = await this.#ready(roomId, run);
     const others = ready.filter((m) => m.id !== member?.id);
-    const over = agreed && !this.#unheard(run, others).length;
+    // To agree right away, with the first words, is not a discussion.
+    run.talk.agreed = !!agreed && run.steps.slice(0, run.index).some((x) => x.memberId === member?.id);
+    const over = run.talk.agreed && !this.#unheard(run, others).length;
     const speaker = over ? null : this.#nextSpeaker(run, others, others.find((m) => m.name === next));
     const opener = ready.find((m) => m.id === run.steps[0].memberId) ?? ready[0];
     const step = speaker && speaker !== opener ? { memberId: speaker.id, talk: true } : { memberId: opener?.id ?? null, lead: true };
     run.steps.push({ do: '', check: false, files: null, ...step });
+  }
+
+  /** Whether the lead may close the discussion: all were heard, and the others agreed or had their answer from the lead. */
+  #mayEnd(run, members) {
+    const lead = run.steps[run.index].memberId;
+    if (this.#room(run, members.length) < 1) return true;
+    if (this.#unheard(run, members).length) return false;
+    return members.length < 2 || run.talk.agreed || run.steps.slice(0, run.index).filter((x) => x.memberId === lead).length > 1;
   }
 
   #unheard(run, members) {
@@ -495,7 +504,7 @@ export class Engine {
         room, member, step, recent,
         plan: run.plan,
         members: this.store.members(roomId),
-        lead: leading ? { turn: team.length > 1 ? run.index + 1 : run.limit, limit: run.limit, talk: run.talk && { make: run.talk.make, more: this.#room(run, team.length) > 0, unheard: this.#unheard(run, team).map((m) => m.name) }, team: names, abilities: team.map(able).join('、'), mixed, workers: workTeam.length ? workTeam : null, plan: run.plan, discuss: step.discuss, took: step.took, handed: run.handed } : null,
+        lead: leading ? { turn: team.length > 1 ? run.index + 1 : run.limit, limit: run.limit, talk: run.talk && { make: run.talk.make, more: this.#room(run, team.length) > 0, mayEnd: this.#mayEnd(run, team), unheard: this.#unheard(run, team).map((m) => m.name) }, team: names, abilities: team.map(able).join('、'), mixed, workers: workTeam.length ? workTeam : null, plan: run.plan, discuss: step.discuss, took: step.took, handed: run.handed } : null,
         talk: step.talk ? { limit: run.limit, turn: run.index + 1, team: names, companies, make: run.talk.make, opener: this.store.member(run.steps[0].memberId)?.name ?? names[0], unheard: team.filter((m) => !run.steps.slice(0, run.index).some((x) => x.memberId === m.id)).map((m) => m.name) } : null,
         work, folder, workTeam,
         web, webTeam: room.web ? team.filter((m) => this.adapters.get(m.adapter).web).map((m) => m.name) : [],
