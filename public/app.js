@@ -795,7 +795,7 @@ let choice = 0;
 
 function composed() {
   input.style.height = 'auto';
-  input.style.height = `${input.scrollHeight}px`;
+  input.style.height = `${input.scrollHeight + 1}px`; // one more, as a screen scale of 150 % rounds down
   const files = attached();
   $('send').disabled = !(input.value.trim() || files.length) || files.some((f) => !f.id);
   if (S.room) renderAttached();

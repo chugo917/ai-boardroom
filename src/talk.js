@@ -7,7 +7,7 @@ export const ANYONE = '谁都行';
 const AGREED = '谈拢了';
 const STANCE = '<stance>';
 const STANCES = ['反对', '同意', '补充', '改主意'];
-export const STANCE_RULE = `在它前面单独一行，写你对谁是什么态度，只能是下面一种，名字换成真的成员名：
+export const STANCE_RULE = `在它前面单独一行，写你对谁是什么态度，只能是下面一种，名字换成真的成员名。主张换一种做法就是反对，哪怕你认同他的一部分；补充只用在方向相同的时候。照实写，不要客气：
 ${STANCE}反对：名字</stance>
 ${STANCE}同意：名字</stance>
 ${STANCE}补充：名字</stance>

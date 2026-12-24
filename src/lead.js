@@ -82,7 +82,7 @@ export function leadInstructions({ turn, limit, team, mixed, workers, plan, took
       talk.more ? '你们正在讨论，又轮到你：' : '讨论到这里为止，不再叫人发表看法。比较谁的理由更硬，自己拍板：',
       '- 先回应最有力的反对意见：他对就明说你改主意了，不对就说为什么，让他再回应你。不要和稀泥。',
       talk.more && `- ${talk.mayEnd ? '还有要紧的分歧' : '现在还不是下结论的时候。说完你的回应，把话交给别人'}${talk.unheard.length ? `${talk.mayEnd ? '，或' : '。'}还有人没说过话（${talk.unheard.join('、')}）` : ''}${talk.mayEnd ? '，就接着讨论：' : '。'}不超过 120 字，不用标题和列表，可以点名谁来回应。`,
-      ...(!talk.mayEnd ? [] : talk.make ? [`- ${talk.more ? '谈拢了，' : ''}就把谈定的做法变成计划，马上分工开始做：`, ...work] : [`- ${talk.more ? '谈拢了（没有新的理由了）就收尾。' : ''}${verdict}`]),
+      ...(!talk.mayEnd ? [] : talk.make ? [`- ${talk.more ? '谈拢了，' : ''}就把谈定的做法变成计划，马上分工开始做。计划后面的第一句先交代别人的意见你采纳了哪条、没采纳哪条、为什么，不能装作没看见：`, ...work] : [`- ${talk.more ? '谈拢了（没有新的理由了）就收尾。' : ''}${verdict}`]),
       count, ending,
       talk.more && `${TAG}讨论</next>  接着讨论，谁接都可以；想听某一位就把“讨论”换成他的名字，这时不要写计划`,
       talk.mayEnd && talk.make && tags.work, talk.mayEnd && `${TAG}${DONE}</next>  ${talk.make ? '已经做完了' : '有结论了'}`,
