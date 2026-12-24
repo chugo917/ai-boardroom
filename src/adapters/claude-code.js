@@ -25,11 +25,15 @@ export function findClaude(env = process.env) {
   return candidates.find((c) => c && existsSync(c)) ?? null;
 }
 
+/** Whether the user chose to pay by API key. Off by default, so that nobody is charged by accident. */
+const keysAllowed = (env = process.env) => env.BOARDROOM_ALLOW_API_KEY === '1';
+
 /**
  * The environment for the CLI, without anything that would move the call from
  * the Claude subscription to API billing or to another provider.
  */
 export function subscriptionEnv(env = process.env) {
+  if (keysAllowed(env)) return { ...env };
   return Object.fromEntries(Object.entries(env).filter(([k]) =>
     !/^(ANTHROPIC|CLAUDE)/i.test(k) || k.toUpperCase() === 'CLAUDE_CONFIG_DIR'));
 }
@@ -87,8 +91,8 @@ export function createClaudeCode({ cwd, exe, exeArgs = [] }) {
         clearTimeout(timer);
         let s;
         try { s = JSON.parse(out); } catch { return resolve({ state: 'offline', detail: '无法读取 Claude Code 登录状态' }); }
-        if (!s.loggedIn) return resolve({ state: 'offline', detail: '尚未登录 Claude', needsLogin: true });
-        if (s.authMethod !== 'claude.ai') return resolve({ state: 'offline', detail: '当前不是 Claude 订阅登录，为避免 API 计费已停用', needsLogin: true });
+        if (!s.loggedIn) return resolve({ state: 'offline', detail: '尚未登录 Claude：在终端运行 claude auth login，然后点“刷新额度”' });
+        if (s.authMethod !== 'claude.ai') return resolve(keysAllowed() ? { state: 'online', detail: 'Claude，按 API 计费' } : { state: 'offline', detail: '当前不是 Claude 订阅登录，为避免 API 计费已停用' });
         resolve({ state: 'online', detail: `Claude ${(s.subscriptionType ?? '').replace(/^./, (c) => c.toUpperCase())} 订阅`.replace('  ', ' ') });
       });
     });
@@ -122,17 +126,6 @@ export function createClaudeCode({ cwd, exe, exeArgs = [] }) {
         return { state: 'limited', detail: 'Claude 额度已用完', resetsAt: limit.resetsAt, usage };
       }
       return { ...cached.value, usage };
-    },
-
-    async login() {
-      if (!cli()) throw new AdapterError('offline', '没有找到 Claude Code 命令行程序');
-      await new Promise((resolve, reject) => {
-        const p = start(['auth', 'login', '--claudeai']);
-        const timer = setTimeout(() => p.kill(), 5 * 60_000);
-        p.on('error', reject);
-        p.on('close', () => { clearTimeout(timer); resolve(); });
-      });
-      cached = null;
     },
 
     async generate({ system, prompt, files = [], model, signal, web = false, work = null, onDelta, onRetry, onSearch, onWork }) {
@@ -171,7 +164,7 @@ export function createClaudeCode({ cwd, exe, exeArgs = [] }) {
           alive();
           let e;
           try { e = JSON.parse(line); } catch { return; }
-          if (e.type === 'system' && e.subtype === 'init' && e.apiKeySource && e.apiKeySource !== 'none') {
+          if (e.type === 'system' && e.subtype === 'init' && e.apiKeySource && e.apiKeySource !== 'none' && !keysAllowed()) {
             stop(new AdapterError('offline', '检测到 API key，为避免 API 计费已停止调用'));
           } else if (e.type === 'system' && e.subtype === 'api_retry') {
             onRetry?.();

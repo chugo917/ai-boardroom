@@ -403,6 +403,7 @@ const ask = (a, extra) => a.generate({ system: 's', prompt: 'p', model: 'haiku',
 
 test('claude: billing variables are removed', () => {
   assert.deepEqual(subscriptionEnv({ ANTHROPIC_API_KEY: 'x', CLAUDE_CODE_USE_BEDROCK: '1', Path: 'p' }), { Path: 'p' });
+  assert.equal(subscriptionEnv({ ANTHROPIC_API_KEY: 'x', BOARDROOM_ALLOW_API_KEY: '1' }).ANTHROPIC_API_KEY, 'x'); // only if the user chose it
 });
 
 test('claude: streams text and reports usage', async () => {
@@ -656,6 +657,8 @@ test('claude: refuses API-key billing and non-subscription logins', async () => 
   await assert.rejects(ask(key), /API key/);
   const console_ = fakeClaude('console', '', { loggedIn: true, authMethod: 'console' });
   await assert.rejects(ask(console_), { code: 'offline' });
+  process.env.BOARDROOM_ALLOW_API_KEY = '1';
+  try { assert.equal((await console_.status(true)).state, 'online'); } finally { delete process.env.BOARDROOM_ALLOW_API_KEY; }
 });
 
 test('claude: files are sent as content blocks', async () => {
@@ -827,8 +830,8 @@ test('http: full flow, validation and foreign origins', async (t) => {
   assert.deepEqual(data.messages.map((m) => m.authorName), ['用户', '模拟评审']);
   assert.equal(data.messages[1].model, '固定台词');
 
-  await call('POST', '/about', { text: '我是司机' });
-  assert.equal((await (await call('GET', '/about')).json()).text, '我是司机');
+  await call('POST', '/about', { text: '我是老师' });
+  assert.equal((await (await call('GET', '/about')).json()).text, '我是老师');
   assert.equal((await call('POST', '/about', { text: 'x'.repeat(801) })).status, 400);
   const dir = path.join(mkdtempSync(path.join(tmpdir(), 'boardroom-')), 'work');
   mkdirSync(path.join(dir, '子'), { recursive: true });

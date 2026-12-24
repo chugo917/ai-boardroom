@@ -83,7 +83,7 @@ export function createApp({ store, adapters, copies = null, workBase = null, bac
 
   async function adapterList(force) {
     return Promise.all([...adapters.values()].map(async (a) => ({
-      id: a.id, label: a.label, company: a.company, models: a.models, web: !!a.web, work: !!a.work, canLogin: !!a.login, status: await a.status(force),
+      id: a.id, label: a.label, company: a.company, models: a.models, web: !!a.web, work: !!a.work, status: await a.status(force),
     })));
   }
   const connected = async (id) => adapters.has(id) && !(await adapters.get(id).status()).needsKey;
@@ -96,12 +96,6 @@ export function createApp({ store, adapters, copies = null, workBase = null, bac
     ['GET', /^\/api\/about$/, () => ({ text: store.setting('about') })],
     ['POST', /^\/api\/about$/, (_, body) => { store.setSetting('about', text(body.text, '介绍', 800, { required: false })); }],
     ['GET', /^\/api\/adapters$/, (_, __, query) => adapterList(query.has('force'))],
-    ['POST', /^\/api\/adapters\/([\w-]+)\/login$/, async ([id]) => {
-      const a = adapters.get(id);
-      if (!a?.login) bad('这个成员不支持登录');
-      await a.login();
-      emit({ type: 'adapters' });
-    }],
     ['POST', /^\/api\/adapters\/([\w-]+)\/key$/, async ([id], body) => {
       const a = adapters.get(id);
       if (!a?.setKey) bad('这个成员不需要 key');

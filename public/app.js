@@ -537,15 +537,8 @@ function renderUsage() {
     st.state !== 'limited' && bar('5 小时', st.usage?.fiveHour), st.state !== 'limited' && bar('每周', st.usage?.sevenDay),
     id !== 'gemini' && !st.usage && st.state === 'online' && el('p', { className: 'muted', textContent: '发言后显示用量' }),
     st.needsKey && el('button', { className: 'link', textContent: '重新填写 key', onclick: connectGemini }),
-    st.needsLogin && id === 'claude-code' && el('button', { className: 'primary', textContent: '登录 Claude', onclick: login }),
   ]).filter(Boolean), el('button', { className: 'link', textContent: '刷新额度', onclick: attempt(() => loadAdapters(true)) }));
 }
-const login = attempt(async (event) => {
-  event.target.disabled = true;
-  event.target.textContent = '请在浏览器中完成登录…';
-  try { await api('POST', '/adapters/claude-code/login'); } finally { await loadAdapters(); }
-});
-
 /** The setting that caps the turns in the current mode. */
 const turnCap = () => ({ key: 'maxTurns', value: S.room.maxTurns, min: 1, max: 20 });
 
