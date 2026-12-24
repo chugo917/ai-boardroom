@@ -4,8 +4,9 @@ import { AdapterError } from './base.js';
 import { lines } from './lines.js';
 
 const SILENCE_LIMIT_MS = 3 * 60_000;
-const RETRY_MS = 3000;
+const SWITCH_MS = 5000; // without a first word by then, another model is asked too
 const FIRST_WORD_MS = 25_000; // a model that needs longer is overloaded
+const BUSY_MS = 5 * 60_000;
 
 /** Free daily limits start again at midnight in California. */
 export function nextReset(now = new Date()) {
@@ -17,11 +18,13 @@ export function nextReset(now = new Date()) {
  * Gemini through Google's API with the user's own free key. Only models that
  * Google lists as free are offered, and the key stays in `keyFile` on this PC.
  */
-export function createGemini({ keyFile, retryMs = RETRY_MS, firstWordMs = FIRST_WORD_MS, base = 'https://generativelanguage.googleapis.com/v1beta' }) {
+export function createGemini({ keyFile, switchMs = SWITCH_MS, firstWordMs = FIRST_WORD_MS, base = 'https://generativelanguage.googleapis.com/v1beta' }) {
   let key = existsSync(keyFile) ? readFileSync(keyFile, 'utf8').trim() : '';
   let rejected = false;
   let limit = null; // { resetsAt }
   const busy = new Map(); // model id -> until when it is tried last
+  const setBusy = (m, until = Date.now() + BUSY_MS) => busy.set(m.id, until);
+  let lastGood = 'gemini-3.5-flash-lite'; // the model that answered last; at first the one that is rarely overloaded
 
   const headers = (k) => ({ 'x-goog-api-key': k, 'content-type': 'application/json' });
   const errorOf = async (res) => (await res.json().catch(() => null))?.error ?? {};
@@ -33,10 +36,9 @@ export function createGemini({ keyFile, retryMs = RETRY_MS, firstWordMs = FIRST_
     }
     if (status === 429 || /quota|rate_limit|too_many|RESOURCE_EXHAUSTED/i.test(code)) {
       const daily = /quota_exceeded/i.test(code) || /per ?day/i.test(message);
-      limit = { resetsAt: daily ? nextReset() : Date.now() + 60_000 };
-      return new AdapterError('limited', daily ? 'Gemini 今天的免费额度已用完' : 'Gemini 免费额度限制了速度，请等一分钟');
+      return Object.assign(new AdapterError('limited', daily ? 'Gemini 今天的免费额度已用完' : 'Gemini 免费额度限制了速度，请等一分钟'), { resetsAt: daily ? nextReset() : Date.now() + 60_000 });
     }
-    if (status === 503 || code === 'service_unavailable') return Object.assign(new AdapterError('failed', 'Gemini 的免费服务器现在太忙，试了几个型号都不行，请过几分钟再试'), { busy: true });
+    if (status === 503 || code === 'service_unavailable') return new AdapterError('failed', 'Gemini 的免费服务器现在太忙，试了几个型号都不行，请过几分钟再试');
     return new AdapterError('failed', `Gemini 出错：${String(message || status).slice(0, 300)}`);
   }
 
@@ -73,35 +75,61 @@ export function createGemini({ keyFile, retryMs = RETRY_MS, firstWordMs = FIRST_
       key = value;
       rejected = false;
       limit = null;
+      busy.clear();
     },
 
     /**
-     * Google's free servers are often overloaded for some seconds. So a busy
-     * model is tried twice, then the other free ones once each.
+     * Google's free servers are often overloaded: a model refuses, or says nothing
+     * for half a minute. So when one has not begun after a few seconds the next is
+     * asked too, and the first to begin gives the answer. The others are stopped.
      */
-    async generate({ model, onDelta, onRetry, ...request }) {
+    async generate({ model, onDelta, signal, ...request }) {
       const st = await this.status();
       if (st.state !== 'online') throw new AdapterError(st.state, st.detail);
       const first = this.models.find((m) => m.id === model) ?? this.models[0];
-      const order = [first, first, ...this.models.filter((m) => m !== first)];
-      const isBusy = (m) => (busy.get(m.id) ?? 0) > Date.now();
-      order.sort((a, b) => isBusy(a) - isBusy(b));
-      let started = false;
-      let slow = null; // no use asking the same one again
-      for (const [i, m] of order.entries()) {
-        if (m === slow) continue;
-        try {
-          const reply = await this.once({ ...request, model: m.id, onDelta: (t) => { started = true; onDelta?.(t); } });
-          return { ...reply, model: m.label };
-        } catch (e) {
-          if (!e.busy || started || i === order.length - 1) throw e;
-          busy.set(m.id, Date.now() + 60_000);
-          onRetry?.();
-          if (e.slow) slow = m;
-          else if (i === 0) await new Promise((r) => setTimeout(r, retryMs));
-          if (request.signal?.aborted) throw new AdapterError('aborted', '已中断');
-        }
-      }
+      const rank = (m) => ((busy.get(m.id) ?? 0) > Date.now() ? 4 : 0) + (m === first ? 0 : m.id === lastGood ? 1 : 2);
+      const order = [...this.models].sort((a, b) => rank(a) - rank(b));
+      const wait = request.files?.length ? switchMs * 3 : switchMs;
+      return new Promise((resolve, reject) => {
+        const running = new Map(); // model -> its AbortController
+        const errors = [];
+        let next = 0;
+        let winner = null;
+        let timer;
+        const begin = () => {
+          clearTimeout(timer);
+          if (winner || next === order.length) return;
+          const m = order[next++];
+          const stop = new AbortController();
+          running.set(m, stop);
+          timer = setTimeout(() => { setBusy(m); begin(); }, wait);
+          const win = () => {
+            winner = m;
+            lastGood = m.id;
+            busy.delete(m.id);
+            clearTimeout(timer);
+            for (const [other, s] of running) if (other !== m) s.abort();
+          };
+          this.once({ ...request, model: m.id, signal: signal ? AbortSignal.any([signal, stop.signal]) : stop.signal,
+            onDelta: (t) => { if (!winner) win(); if (winner === m) onDelta?.(t); } }).then((reply) => {
+            if (!winner) win();
+            if (winner === m) resolve({ ...reply, model: m.label });
+          }, (e) => {
+            running.delete(m);
+            if (winner) return winner === m && reject(e);
+            if (signal?.aborted || rejected) { winner = m; clearTimeout(timer); return reject(e); }
+            errors.push(e);
+            setBusy(m, e.resetsAt);
+            if (next < order.length) return begin();
+            if (running.size) return;
+            clearTimeout(timer);
+            // Each model has its own free limit, so only all of them together mean there is none left.
+            if (errors.every((x) => x.code === 'limited')) limit = { resetsAt: Math.min(...errors.map((x) => x.resetsAt)) };
+            reject(errors.find((x) => x.code !== 'limited') ?? e);
+          });
+        };
+        begin();
+      });
     },
 
     async once({ system, prompt, files = [], model, signal, onDelta }) {
@@ -155,7 +183,7 @@ export function createGemini({ keyFile, retryMs = RETRY_MS, firstWordMs = FIRST_
         };
       } catch (e) {
         if (signal?.aborted) throw new AdapterError('aborted', '已中断');
-        if (slow) throw Object.assign(toError(503, {}), { slow: true });
+        if (slow) throw toError(503, {});
         if (silent) throw new AdapterError('failed', 'Gemini 长时间没有响应');
         if (e instanceof AdapterError) throw e;
         throw new AdapterError('failed', '连不上 Gemini，请检查网络');

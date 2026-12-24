@@ -693,7 +693,7 @@ test('gemini: key check, streaming, limits and pause', async (t) => {
   await new Promise((r) => google.listen(0, '127.0.0.1', r));
   t.after(() => { google.close(); google.closeAllConnections(); });
   const keyFile = path.join(mkdtempSync(path.join(tmpdir(), 'boardroom-')), 'key.txt');
-  const make = () => createGemini({ keyFile, retryMs: 1, base: `http://127.0.0.1:${google.address().port}` });
+  const make = () => createGemini({ keyFile, switchMs: 1000, base: `http://127.0.0.1:${google.address().port}` });
   const a = make();
   assert.equal((await a.status()).needsKey, true);
   await assert.rejects(a.setKey('bad'), /不接受/);
@@ -711,21 +711,24 @@ test('gemini: key check, streaming, limits and pause', async (t) => {
 
   const answer = reply;
   const tried = [];
-  reply = (res) => { tried.push(sent.model); if (tried.length < 3) { res.writeHead(503); return res.end('{"error":{"code":"service_unavailable"}}'); } answer(res); };
-  let retries = 0;
-  assert.equal((await ask(a, { model: 'gemini-helium', onRetry: () => { retries++; } })).model, 'Gemini 4 Hydrogen');
-  assert.deepEqual([tried, retries], [['gemini-helium', 'gemini-helium', 'gemini-4-hydrogen'], 2]);
+  reply = (res) => { tried.push(sent.model); if (tried.length < 2) { res.writeHead(503); return res.end('{"error":{"code":"service_unavailable"}}'); } answer(res); };
+  assert.equal((await ask(a, { model: 'gemini-helium' })).model, 'Gemini 3.5 Flash Lite');
+  assert.equal((await ask(a, { model: 'gemini-helium' })).model, 'Gemini 3.5 Flash Lite'); // helium is left alone for a while
+  assert.deepEqual(tried, ['gemini-helium', 'gemini-3.5-flash-lite', 'gemini-3.5-flash-lite']);
   reply = (res) => { res.writeHead(503); res.end('{}'); };
   await assert.rejects(ask(a), /太忙/);
   assert.equal((await a.status()).state, 'online');
 
   reply = (res) => { if (sent.model === 'gemini-helium') res.write('event: x\n\n'); else answer(res); };
-  assert.equal((await ask(createGemini({ keyFile, retryMs: 1, firstWordMs: 50, base: `http://127.0.0.1:${google.address().port}` }), { model: 'gemini-helium' })).model, 'Gemini 4 Hydrogen'); // too slow
+  assert.equal((await ask(createGemini({ keyFile, switchMs: 50, base: `http://127.0.0.1:${google.address().port}` }), { model: 'gemini-helium' })).model, 'Gemini 3.5 Flash Lite'); // too slow
   reply = (res) => res.write('event: x\n\n');
   const c = new AbortController();
   setTimeout(() => c.abort(), 100);
   await assert.rejects(ask(a, { signal: c.signal }), { code: 'aborted' });
-  reply = (res) => { res.writeHead(429); res.end('{"error":{"code":"quota_exceeded","message":"x"}}'); };
+  const full = (res) => { res.writeHead(429); res.end('{"error":{"code":"quota_exceeded","message":"x"}}'); };
+  reply = (res) => { if (sent.model === 'gemini-helium') full(res); else answer(res); };
+  assert.notEqual((await ask(make(), { model: 'gemini-helium' })).model, 'Gemini Helium'); // each model has its own limit
+  reply = full;
   await assert.rejects(ask(a), { code: 'limited' });
   assert.equal((await a.status()).state, 'limited');
   assert.equal(nextReset(new Date('2026-12-23T07:30:00Z')), Date.parse('2026-12-23T08:00:00Z'));
