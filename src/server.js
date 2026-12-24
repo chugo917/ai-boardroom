@@ -32,7 +32,7 @@ const NEW_ROOM = [
   { name: 'Gemini', adapter: 'gemini', model: 'gemini-helium' },
 ];
 
-const WORK_TURNS = 6;
+const WORK_TURNS = 8;
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -114,12 +114,9 @@ export function createApp({ store, adapters, copies = null, workBase = null, bac
       const room = needRoom(id);
       const patch = {};
       if (body.name !== undefined) Object.assign(patch, { name: text(body.name, '聊天室名称', 40), autoName: false });
-      if (body.mode !== undefined) patch.mode = ['manual', 'auto', 'free'].includes(body.mode) ? body.mode : bad('讨论模式不对');
+      if (body.mode !== undefined) patch.mode = ['manual', 'auto'].includes(body.mode) ? body.mode : bad('讨论模式不对');
       if (body.maxTurns !== undefined) {
         patch.maxTurns = Number.isInteger(body.maxTurns) && body.maxTurns >= 1 && body.maxTurns <= 20 ? body.maxTurns : bad('发言次数要在 1 到 20 之间');
-      }
-      if (body.talkTurns !== undefined) {
-        patch.talkTurns = Number.isInteger(body.talkTurns) && body.talkTurns >= 2 && body.talkTurns <= 30 ? body.talkTurns : bad('自由聊天的次数要在 2 到 30 之间');
       }
       if (body.web !== undefined) patch.web = !!body.web;
       if (body.work !== undefined) {
@@ -154,7 +151,7 @@ export function createApp({ store, adapters, copies = null, workBase = null, bac
       if (!store.unsentFile(Number(id))) throw new HttpError(404, '文件不存在或已经发送');
       store.deleteFile(Number(id));
     }],
-    ['POST', /^\/api\/rooms\/(\d+)\/(task|discuss|goOn|talk|everyone|check|pause|resume|stop)$/, ([id, action]) => { engine[action](needRoom(id).id); }],
+    ['POST', /^\/api\/rooms\/(\d+)\/(task|discuss|goOn|everyone|check|pause|resume|stop)$/, ([id, action]) => { engine[action](needRoom(id).id); }],
 
     // Claude Code asks here for a permission. The token is known only to the turn that is running.
     ['POST', /^\/api\/permission\/([\w-]+)$/, async ([token], body) => {

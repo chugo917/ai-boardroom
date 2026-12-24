@@ -52,7 +52,7 @@ CREATE INDEX IF NOT EXISTS messages_by_room ON messages (room_id, id);
 // Columns added after the first version, for databases made before them.
 const ADDED = [
   ['rooms', 'auto_name', 'INTEGER NOT NULL DEFAULT 0'], // named after the first message
-  ['rooms', 'talk_turns', 'INTEGER NOT NULL DEFAULT 10'], // the cap in free talk
+  ['rooms', 'talk_turns', 'INTEGER NOT NULL DEFAULT 10'], // not used any more, see below
   ['rooms', 'web', 'INTEGER NOT NULL DEFAULT 1'], // members may look things up online
   ['rooms', 'work', 'INTEGER NOT NULL DEFAULT 0'], // members may work in work_dir
   ['rooms', 'work_dir', "TEXT NOT NULL DEFAULT ''"],
@@ -66,7 +66,7 @@ const ADDED = [
 ];
 
 const toRoom = (r) => r && {
-  id: r.id, name: r.name, mode: r.mode, maxTurns: r.max_turns, talkTurns: r.talk_turns, web: !!r.web, work: !!r.work, workDir: r.work_dir, autoName: !!r.auto_name,
+  id: r.id, name: r.name, mode: r.mode, maxTurns: r.max_turns, web: !!r.web, work: !!r.work, workDir: r.work_dir, autoName: !!r.auto_name,
   summary: r.summary, summaryUpto: r.summary_upto, updatedAt: r.updated_at,
 };
 const toMember = (m) => m && {
@@ -92,6 +92,12 @@ export class Store {
       if (!known) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
     }
     this.db.exec('UPDATE members SET color = (SELECT COUNT(*) FROM members m WHERE m.room_id = members.room_id AND m.id < members.id) WHERE color IS NULL');
+    // Free talk and discussion became one, and three turns, the old default, are too few for it.
+    if (this.db.prepare('PRAGMA user_version').get().user_version < 1) {
+      this.db.exec(`UPDATE rooms SET mode = 'auto', max_turns = MAX(max_turns, MIN(talk_turns, 20)) WHERE mode = 'free';
+        UPDATE rooms SET max_turns = 8 WHERE mode = 'auto' AND max_turns = 3;
+        PRAGMA user_version = 1;`);
+    }
   }
 
   close() { this.db.close(); }
@@ -108,13 +114,13 @@ export class Store {
 
   createRoom(name, autoName = false) {
     const now = Date.now();
-    const { lastInsertRowid } = this.db.prepare(`INSERT INTO rooms (name, mode, auto_name, created_at, updated_at) VALUES (?, 'auto', ?, ?, ?)`).run(name, autoName ? 1 : 0, now, now);
+    const { lastInsertRowid } = this.db.prepare(`INSERT INTO rooms (name, mode, max_turns, auto_name, created_at, updated_at) VALUES (?, 'auto', 8, ?, ?, ?)`).run(name, autoName ? 1 : 0, now, now);
     return this.room(lastInsertRowid);
   }
 
   updateRoom(id, patch) {
     const r = { ...this.room(id), ...patch };
-    this.db.prepare('UPDATE rooms SET name = ?, mode = ?, max_turns = ?, talk_turns = ?, web = ?, work = ?, work_dir = ?, auto_name = ? WHERE id = ?').run(r.name, r.mode, r.maxTurns, r.talkTurns, r.web ? 1 : 0, r.work ? 1 : 0, r.workDir, r.autoName ? 1 : 0, id);
+    this.db.prepare('UPDATE rooms SET name = ?, mode = ?, max_turns = ?, web = ?, work = ?, work_dir = ?, auto_name = ? WHERE id = ?').run(r.name, r.mode, r.maxTurns, r.web ? 1 : 0, r.work ? 1 : 0, r.workDir, r.autoName ? 1 : 0, id);
     return this.room(id);
   }
 

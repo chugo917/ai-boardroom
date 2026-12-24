@@ -24,7 +24,7 @@ export function createGemini({ keyFile, switchMs = SWITCH_MS, firstWordMs = FIRS
   let limit = null; // { resetsAt }
   const busy = new Map(); // model id -> until when it is tried last
   const setBusy = (m, until = Date.now() + BUSY_MS) => busy.set(m.id, until);
-  let lastGood = 'gemini-3.5-flash-lite'; // the model that answered last; at first the one that is rarely overloaded
+  let standIn = 'gemini-3.5-flash-lite'; // the one that last answered for another; at first the one that is rarely overloaded
 
   const headers = (k) => ({ 'x-goog-api-key': k, 'content-type': 'application/json' });
   const errorOf = async (res) => (await res.json().catch(() => null))?.error ?? {};
@@ -87,7 +87,7 @@ export function createGemini({ keyFile, switchMs = SWITCH_MS, firstWordMs = FIRS
       const st = await this.status();
       if (st.state !== 'online') throw new AdapterError(st.state, st.detail);
       const first = this.models.find((m) => m.id === model) ?? this.models[0];
-      const rank = (m) => ((busy.get(m.id) ?? 0) > Date.now() ? 4 : 0) + (m === first ? 0 : m.id === lastGood ? 1 : 2);
+      const rank = (m) => ((busy.get(m.id) ?? 0) > Date.now() ? 4 : 0) + (m === first ? 0 : m.id === standIn ? 1 : 2);
       const order = [...this.models].sort((a, b) => rank(a) - rank(b));
       const wait = request.files?.length ? switchMs * 3 : switchMs;
       return new Promise((resolve, reject) => {
@@ -105,7 +105,7 @@ export function createGemini({ keyFile, switchMs = SWITCH_MS, firstWordMs = FIRS
           timer = setTimeout(() => { setBusy(m); begin(); }, wait);
           const win = () => {
             winner = m;
-            lastGood = m.id;
+            if (m !== first) standIn = m.id;
             busy.delete(m.id);
             clearTimeout(timer);
             for (const [other, s] of running) if (other !== m) s.abort();

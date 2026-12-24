@@ -1,35 +1,37 @@
-// Free talk: nobody assigns turns. Each AI ends its message with a small tag
-// that says who should go on, or that the talk is over.
+// The discussion: nobody assigns turns. Everyone sees what was said and ends a
+// message with a small tag that says who should go on, or that they agree.
+// The one who opened it also closes it, see lead.js.
 
 const TAG = '<next>';
-const ANYONE = '谁都行';
-const USER = '用户';
-const END = '结束';
-export const RESERVED = [ANYONE, END];
+export const ANYONE = '谁都行';
+const AGREED = '谈拢了';
+export const RESERVED = [ANYONE, AGREED, '讨论', '讨论后动手'];
 
-export function talkInstructions({ team, companies, turn, limit }, me) {
+export function talkInstructions({ team, companies, opener, make, unheard, turn, limit }, me) {
   const others = team.filter((n) => n !== me);
+  const first = unheard.includes(me);
+  const waiting = unheard.filter((n) => n !== me);
   return [
-    `现在是自由聊天，轮到你（${me}）。在场的还有${others.join('、') || '用户'}${companies ? `（${companies}）` : ''}。像几个熟人在群里说话一样：`,
-    '- 直接接最近那条消息的话。可以反驳、追问、补充、开玩笑，也可以抛出大家没想到的新话题。',
-    '- 一般一到三句，不超过 100 字。不用标题、列表、总结和客套。用户明确要成果时才写长。',
-    '- 不同意就点名说为什么。只是赞同、或把别人的话换个说法，就不要发。',
-    '- 话题要围绕用户想聊的事。需要用户的信息或决定时，直接问他，一次只问一个问题。',
-    '- 聊透了就停，不要为了凑次数继续。准备停的那个人用一两句话说清聊出了什么。',
-    `- 这是第 ${turn} 次发言，最多 ${limit} 次。${turn >= limit - 1 ? '快到上限了，请收尾。' : ''}`,
+    `你们几个在自己讨论用户说的事，用户在旁边看着，现在你（${me}）接话。在场的还有${others.join('、')}${companies ? `（${companies}）` : ''}。${opener} 开的头，最后由他收尾。`,
+    make && '用户要你们做出东西。现在先把做法谈定：做成什么样、怎么做、最容易出错的是哪里、谁适合做哪一块。谈定后再动手。',
+    '- 接着上面的话说，回应具体某个人的某个说法，用 @名字。说他想错的、没想到的，或者更好的做法，给出最硬的理由。',
+    `- ${first ? '这是你第一次说话，要说出你自己的立场，不能只说同意。' : '别人反驳了你，他对就明说你改主意了，不对就说为什么。'}`,
+    '- 不要重复已经说过的，不要为了反对而反对，也不要为了和气而同意。',
+    '- 缺用户的信息时，先按最可能的情况假设，写明假设，接着谈。不要停下来问用户。',
+    '- 像在群里说话，不超过 120 字，不用标题和列表。',
+    waiting.length > 0 && `- 还没说过话的：${waiting.join('、')}。`,
+    `- 这是第 ${turn} 次发言，最多 ${limit} 次。`,
     '最后另起一行，写谁接着说，只能是下面一种：',
-    `${TAG}成员名</next>  想听某位成员说（${others.join('、')}），优先找还没说过话或会有不同看法的`,
-    `${TAG}${ANYONE}</next>  谁接都可以`,
-    `${TAG}${USER}</next>  你问了用户，等他回答`,
-    `${TAG}${END}</next>  聊完了`,
-    turn > 1 && `如果你没有新东西可说，就只写 ${TAG}${ANYONE}</next>，不写别的。`,
+    `${TAG}成员名</next>  你想听他回应（${others.join('、')}）`,
+    `${TAG}${ANYONE}</next>  还没谈完，谁接都可以`,
+    `${TAG}${AGREED}</next>  大方向一致了，再说也没有新的理由${first ? '' : '。没有新东西要说时，就只写这一行'}`,
   ].filter(Boolean).join('\n');
 }
 
 /** Splits a reply, which may still be arriving, into its text and the tag. */
 export function readTalk(raw) {
   const at = raw.indexOf(TAG);
-  if (at < 0) return { text: raw.replace(/<(n(e(x(t)?)?)?)?$/, '').trim(), next: null, over: false };
+  if (at < 0) return { text: raw.replace(/<(n(e(x(t)?)?)?)?$/, '').trim(), next: null, agreed: false };
   const next = raw.slice(at + TAG.length).split('<')[0].trim().replace(/^@/, '');
-  return { text: raw.slice(0, at).trim(), next, over: next === END || next === USER };
+  return { text: raw.slice(0, at).trim(), next, agreed: next === AGREED };
 }

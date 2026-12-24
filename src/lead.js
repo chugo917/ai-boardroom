@@ -1,4 +1,8 @@
-// A task has one lead. The lead breaks the goal into steps, hands out work in
+import { ANYONE } from './talk.js';
+
+// What the user says goes to one AI first, the lead. It answers small things alone
+// and otherwise opens a discussion (talk.js), which it also closes. When something
+// is to be made, the lead then breaks the goal into steps, hands out work in
 // the chat, reads what comes back and decides what is next, until the goal is
 // reached. Each of its messages ends with a small tag that says who goes on.
 
@@ -25,29 +29,22 @@ export function readResult(raw) {
 /** The plan as the lead and the others read it. */
 export const planText = (plan) => plan.map((s) => `[${s.done ? 'x' : ' '}] ${s.text}`).join('\n');
 
-export function leadInstructions({ turn, limit, team, abilities, mixed, workers, plan, took, handed, discuss: asked }, me) {
+export function leadInstructions({ turn, limit, team, abilities, mixed, workers, plan, took, handed, talk, discuss: asked }, me) {
   const others = team.filter((n) => n !== me);
   const left = limit - turn;
-  const count = `这是第 ${turn} 次发言，最多 ${limit} 次，每个人说一次都算一次。${left > 1 ? `这一轮最多叫 ${Math.min(left - 1, others.length)} 位。` : ''}`;
-  const verdict = '讨论的结论：第一行用一句话说出结论，不加标题，要有明确的立场，不要“看情况”。再用两三句说最硬的理由；还有分歧就说谁不同意、为什么。全部不超过 150 字。';
-  const report = [
-    `做完后的收尾是写给用户的短汇报，让他不看前面也明白。第一行用一句话说做成了什么，不加标题。${workers ? '接着说打开哪个文件、怎么用。' : '接着给出完整成果，不要让用户去前面的消息里拼。'}再列“还差什么”和“要你决定什么”，没有就不写。最后只提一个最值得做的下一步。`,
-  ];
+  const count = `这是第 ${turn} 次发言，最多 ${limit} 次，每个人说一次都算一次。`;
+  const verdict = '收尾是讨论的结论：第一行用一句话说出结论，不加标题，要有明确的立场，不要“看情况”。再用两三句说最硬的理由；还有分歧就说谁不同意、为什么。需要用户补充才能往下走，就在最后问一个问题。全部不超过 150 字。';
+  const report = `做完后的收尾是写给用户的短汇报，让他不看前面也明白。第一行用一句话说做成了什么，不加标题。${workers ? '接着说打开哪个文件、怎么用。' : '接着给出完整成果，不要让用户去前面的消息里拼。'}再列“还差什么”和“要你决定什么”，没有就不写。最后只提一个最值得做的下一步。`;
   if (left < 2) {
     return [
       `你（${me}）开的头，现在由你收尾。发言次数快用完了，不能再叫别人。`,
       plan ? `你们的计划：\n${planText(plan)}\n对照用户的目标，如实说做到了哪一步。` : '看完别人的话，比较谁的理由更硬，自己拍板。别人说得对就改主意，不要和稀泥。',
-      plan ? report[0] : verdict,
+      plan ? report : verdict,
       '最后另起一行，只能写下面一种：',
       `${TAG}${DONE}</next>  有结论了，或目标已经达到`,
       plan && `${TAG}${UNFINISHED}</next>  还有没做完的，用户可以让你们接着做`,
     ].filter(Boolean).join('\n');
   }
-  const discuss = [
-    '- 先说你自己的看法，要有立场和理由，不超过 120 字。目标行不通，或有明显更好的做法，第一句就说出来。然后用 @名字 请别人来反驳或补充，尽量叫别家公司的 AI。',
-    '- 别人说完，回应最有力的那个反对意见：他对就改主意，不对就说为什么。还有要紧的分歧，就点名再问一轮；没有就给结论。',
-    `- ${verdict}`,
-  ];
   const work = [
     plan ? `- 现在的计划在下面。有进展或要改就在开头重写一遍，做好的打 x：\n<plan>\n${planText(plan)}\n</plan>`
       : '- 先在消息最开头写计划，2 到 6 步，每步一行，写明谁做、怎样算做好：\n<plan>\n[ ] 做什么（谁）：怎样算做好\n</plan>',
@@ -58,23 +55,43 @@ export function leadInstructions({ turn, limit, team, abilities, mixed, workers,
     '- 缺的信息会让整件事做错时，先只问用户最关键的一两个；其他的自己合理假设，写明假设，接着做。',
     '- 除了收尾，每条消息不超过 150 字，不复述别人的话，也不把文件内容在群里再列一遍。',
     handed < MAX_HANDOVERS && plan && '- 你发现别人带会更好，就说明原因、进度和没做完的事，把带头交给他。不要因为麻烦就推掉。',
-    `- ${report[0]}`,
+    `- ${report}`,
   ];
-  return [
-    `这件事由你（${me}）开头和收尾。群里还有${others.join('、')}。用户把你们放在一起，是想听到不同的想法，不是听一个 AI 说话。`,
-    took && `${took} 刚把带头交给你，原因和进度在最近的消息里。接着往下做，不要重头再来。`,
-    ...(plan ? ['用户要你们做出东西，你带头：', ...work]
-      : turn > 1 || asked ? [asked ? '用户点了按钮，要你们把刚才说的再讨论一轮。换个角度说，不要重复说过的话，这次一定要叫别人：' : '你们正在讨论：', ...discuss]
-        : ['先判断用户要的是哪一种：',
-          '一、打招呼、闲聊，或只有一个标准答案、一句话就能答完的事实：你直接回答，不叫别人。',
-          '二、其他的都大家讨论：要建议、问怎么做或哪个好、要拿主意、说了一个想法或目标。你觉得自己能答全也要叫别人，因为用户要的是几家的看法。', ...discuss,
-          '三、明确要你们做出东西（“去做”“帮我写”“做一个”）：你带头派活。', ...work]),
-    count,
-    '最后必须另起一行，写谁接着说，只能是下面一种：',
-    `${TAG}名字、名字</next>  你叫到的人，说完会回到你这里`,
-    handed < MAX_HANDOVERS && plan && `${TAG}${HAND}：名字</next>  由他接着带头`,
-    `${TAG}${USER}</next>  你问了用户，要等他回答`,
-    `${TAG}${DONE}</next>  有结论了、做完了，或者直接回答了`,
+  const tags = {
+    work: `${TAG}名字、名字</next>  你派了活的人，做完会回到你这里${left > 1 ? `，这一轮最多 ${Math.min(left - 1, others.length)} 位` : ''}`,
+    hand: handed < MAX_HANDOVERS && plan && `${TAG}${HAND}：名字</next>  由他接着带头`,
+    user: `${TAG}${USER}</next>  派活前必须先问用户，要等他回答`,
+    done: `${TAG}${DONE}</next>  有结论了、做完了，或者直接回答了`,
+  };
+  const head = `群里还有${others.join('、')}。用户把你们放在一起，是要你们自己讨论、自己分工，不是听一个 AI 说话。`;
+  const ending = '最后必须另起一行，写谁接着说，只能是下面一种：';
+  if (plan || took) {
+    return [`这件事由你（${me}）开头和收尾。${head}`, took && `${took} 刚把带头交给你，原因和进度在最近的消息里。接着往下做，不要重头再来。`,
+      '用户要你们做出东西，你带头：', ...work, count, ending, tags.work, tags.hand, tags.user, tags.done].filter(Boolean).join('\n');
+  }
+  if (talk) {
+    return [`这件事由你（${me}）开头和收尾。${head}`,
+      talk.more ? '你们正在讨论，又轮到你：' : '讨论到这里为止，不再叫人发表看法。比较谁的理由更硬，自己拍板：',
+      '- 先回应最有力的反对意见：他对就明说你改主意了，不对就说为什么。不要和稀泥。',
+      talk.more && `- 还有要紧的分歧${talk.unheard.length ? `，或还有人没说过话（${talk.unheard.join('、')}）` : ''}，就接着讨论：不超过 120 字，不用标题和列表，可以点名谁来回应。`,
+      ...(talk.make ? [`- ${talk.more ? '谈拢了，' : ''}就把谈定的做法变成计划，马上分工开始做：`, ...work] : [`- ${talk.more ? '谈拢了（没有新的理由了）就收尾。' : ''}${verdict}`]),
+      count, ending,
+      talk.more && `${TAG}讨论</next>  接着讨论，谁接都可以；想听某一位就把“讨论”换成他的名字，这时不要写计划`,
+      talk.make && tags.work, talk.make ? `${TAG}${DONE}</next>  已经做完了` : `${TAG}${DONE}</next>  有结论了`,
+    ].filter(Boolean).join('\n');
+  }
+  const open = '你先开个头：说你自己的立场和理由，不超过 120 字，不用标题和列表。想法行不通，或有明显更好的做法，第一句就说出来。缺用户的信息就按最可能的情况假设，写明假设，不要反问了就停下。不用给完整答案，接下来大家会自己接话、反驳、补充，谈拢了再由你收尾。';
+  return [`这件事由你（${me}）开头和收尾。${head}`,
+    ...(asked ? [`用户点了按钮，要你们把刚才说的再讨论一轮。换个角度，不要重复说过的话。${open}`]
+      : ['先判断用户要的是哪一种：',
+        '一、打招呼、闲聊，或只有一个标准答案、一句话就能答完的事实：你直接回答，不叫别人。',
+        `二、要建议、问怎么做或哪个好、要拿主意、说了一个想法或目标：大家讨论。你觉得自己能答全也一样。${open}`,
+        '三、要你们做出东西（“帮我写”“做一个”），而做法还没有一起谈过：也是先讨论，再动手。开头方式和第二种一样，说你打算怎么做、最拿不准的是什么，先不要做。',
+        '四、做法已经谈定，用户说“去做”；或者是改一处小地方这样的小活：不再讨论，你马上带头做。', ...work]),
+    count, ending,
+    `${TAG}讨论</next>  第二种，大家接着说`,
+    !asked && `${TAG}讨论后动手</next>  第三种，谈定做法后由你分工`,
+    !asked && tags.work, !asked && tags.user, !asked && tags.done,
   ].filter(Boolean).join('\n');
 }
 
@@ -91,5 +108,6 @@ export function readLead(raw) {
   const next = at < 0 ? DONE : rest.slice(at + TAG.length).split('<')[0].trim();
   const hand = next.startsWith(HAND);
   const names = (hand ? next.slice(HAND.length) : next).split(/[、,，：:\n]/).map((n) => n.trim().replace(/^@/, '')).filter(Boolean);
-  return { plan: plan.length ? plan : null, text, names, hand, user: next === USER, unfinished: next === UNFINISHED };
+  const discuss = next.startsWith('讨论') || next === ANYONE;
+  return { plan: plan.length ? plan : null, text, names: discuss ? [] : names, hand, discuss, make: next === '讨论后动手', user: next === USER, unfinished: next === UNFINISHED };
 }

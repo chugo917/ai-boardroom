@@ -230,12 +230,15 @@ function renderMessages() {
   $('older').hidden = !S.more;
   const nodes = [];
   // What led to a result is one line; the result itself is there to be read.
+  // The latest discussion stays open: seeing them talk is the point.
   const led = new Map();
+  const latest = S.messages.findLast((m) => m.kind === 'conclusion');
   S.messages.forEach((m, i) => {
     if (m.kind !== 'conclusion' || m.status !== 'done') return;
     let from = i;
     while (from > 0 && S.messages[from - 1].authorType !== 'user' && S.messages[from - 1].kind !== 'conclusion') from -= 1;
     const steps = S.messages.slice(from, i);
+    if (m === latest && !steps.some((x) => x.plan || x.changes)) return;
     if (steps.some((x) => x.authorType === 'ai')) for (const x of steps) led.set(x, { id: m.id, steps });
   });
   const newest = S.messages.findLast((m) => m.authorType === 'ai');
@@ -258,7 +261,7 @@ function renderEmpty() {
   if (!empty) return;
   const active = S.members.filter((m) => m.enabled);
   $('empty').replaceChildren(
-    el('h3', { textContent: active.length > 1 ? (S.room.mode === 'free' ? '说一句，让他们自己聊起来' : '说一句话，他们就开始讨论') : active.length ? `和 ${active[0].name} 聊聊` : '先在右侧添加一位 AI 成员' }),
+    el('h3', { textContent: active.length > 1 ? '说一句话，他们就开始讨论' : active.length ? `和 ${active[0].name} 聊聊` : '先在右侧添加一位 AI 成员' }),
     el('div', { className: 'cast' }, ...active.map((m) => el('div', {}, avatar(m.name, { size: 64 }),
       el('b', { textContent: m.name }), el('p', { textContent: memberState(m).state === 'limited' ? '额度受限' : adapterOf(m)?.company ?? '' })))),
     el('details', { className: 'templates' }, el('summary', { textContent: '用模板开头' }), el('div', { className: 'ideas' }, ...TEMPLATES.map(([name, what, text, work]) => el('button', { onclick: attempt(async () => { if (!work || S.room.work || await allowWork()) useTemplate(text); }) }, el('b', { textContent: name }), el('span', { textContent: what }))))));
@@ -327,14 +330,14 @@ function renderTrack() {
     $('track').replaceChildren(el('div', { className: 'ask' }, el('b', { textContent: `${live.name} ${ask.title}` }), el('pre', { textContent: ask.detail }), ask.note && el('p', { className: 'muted', textContent: `它的说明：${ask.note}` })), say('允许这一次', true, 'primary'), say('不允许', false, ''), act('暂停', 'pause'));
     return;
   }
-  const running = run && (run.free || run.steps.length > 1 || run.planning || run.paused || live);
+  const running = run && (run.steps.length > 1 || run.planning || run.paused || live);
   if (running) {
     const now = run.steps[run.index];
-    if (run.steps.length > 1 && !run.free && !run.lead) parts.push(el('div', { className: 'seats' }, ...run.steps.map((s, i) =>
+    if (run.steps.length > 1 && !run.lead) parts.push(el('div', { className: 'seats' }, ...run.steps.map((s, i) =>
       step(memberById(s.memberId), i < run.index ? 'done' : i === run.index && live ? 'now' : 'next', s.do))));
     parts.push(el('div', { className: 'progress grow' },
       el('b', { textContent: run.paused ? '已暂停' : live && run.planning && phase() === 'thinking' ? `${live.name}正在想怎么做` : live ? `${live.name}${VERB[phase()]}${live.phase === 'working' && live.doing ? `：${live.doing}` : ''}` : '准备下一位' }),
-      run.free ? el('span', { className: 'muted', textContent: `自由聊天，第 ${Math.min(run.index + 1, run.limit)} 次，最多 ${run.limit} 次。你可以随时插话` })
+      run.talk ? el('span', { className: 'muted', textContent: `大家在讨论，第 ${run.index + 1} 次发言，最多 ${run.limit} 次，谈拢就停。你可以随时插话` })
         : run.lead ? el('span', { className: 'muted', textContent: run.steps.length > 1 ? `第 ${run.index + 1} 次发言，最多 ${run.limit} 次。你可以随时插话` : '小问题直接回答，其他的叫大家一起讨论' })
         : run.steps.length > 1 ? el('span', { className: 'muted', textContent: `第 ${run.index + 1} 步，共 ${run.steps.length} 步${now?.do ? `：${checkLabel(now)}` : ''}` }) : null));
     if (run.lead && run.plan && !run.paused) parts.at(-1).append(el('details', { className: 'plan-now', open: S.planOpen !== false, ontoggle: (e) => { S.planOpen = e.target.open; } }, el('summary', { textContent: `计划，做好 ${run.plan.filter((s) => s.done).length}/${run.plan.length} 步` }), stepList(run.plan)));
@@ -347,10 +350,9 @@ function renderTrack() {
     const open = S.messages.at(-1);
     if (last && active.length > 1 && open.authorType === 'system' && open.text.includes('接着做')) parts.push(act('接着做', 'goOn', 'primary'));
     else if (last && active.length > 1) {
-      if (S.room.mode === 'free') parts.push(act('继续聊', 'talk', 'primary'));
       if (last.authorType === 'ai' && (S.room.work || S.room.mode !== 'auto')) parts.push(act(last.kind === 'conclusion' ? '换个人再检查' : S.room.work && S.messages.at(-1).text.includes('接着改') ? '接着改' : `让${other.name}检查`, 'check'));
       if (S.room.mode !== 'auto') parts.push(act('大家都说', 'everyone'));
-      if (S.room.mode !== 'free') parts.push(act(last.kind === 'conclusion' ? '再讨论一轮' : '让大家讨论', 'discuss'));
+      parts.push(act(last.kind === 'conclusion' ? '再讨论一轮' : '让大家讨论', 'discuss'));
     }
   }
   $('track').className = running ? 'running' : '';
@@ -457,7 +459,7 @@ const login = attempt(async (event) => {
 });
 
 /** The setting that caps the turns in the current mode. */
-const turnCap = () => (S.room.mode === 'free' ? { key: 'talkTurns', value: S.room.talkTurns, min: 2, max: 30 } : { key: 'maxTurns', value: S.room.maxTurns, min: 1, max: 20 });
+const turnCap = () => ({ key: 'maxTurns', value: S.room.maxTurns, min: 1, max: 20 });
 
 function renderSettings() {
   const { mode } = S.room;
@@ -468,7 +470,7 @@ function renderSettings() {
   $('turns-more').disabled = cap.value >= cap.max;
   $('web').checked = S.room.web;
   $('web-help').textContent = `目前只有 ${[...new Set(S.adapters.filter((a) => a.web).map((a) => a.id === 'claude-code' ? 'Claude' : a.label))].join('、') || 'Claude'} 能查`;
-  $('mode-help').textContent = mode === 'free' ? '你说一句，AI 自己聊起来：互相接话、反驳、提新话题，聊完会自己停。你可以随时插话。' : mode === 'auto' ? '你说一句话，不同公司的 AI 互相讨论、反驳，最后给一个短结论。你说“去做”，就由一位带头派活、做完向你汇报。小问题只由一位回答。用 @ 指定谁开头。' : '每次只由一位 AI 回答，最省额度。用 @ 可以指定谁来答。';
+  $('mode-help').textContent = mode === 'auto' ? '你说一句话，每位 AI 都会参与，自己接话、反驳，谈拢了给你一个结论。你要做出东西时，他们先谈好做法，再由一位分工、做完向你汇报。小问题只由一位回答。用 @ 指定谁开头。' : '每次只由一位 AI 回答，最省额度。用 @ 可以指定谁来答。';
   $('work').checked = S.room.work;
   $('open-folder').hidden = !S.room.work;
   $('work-help').textContent = S.room.work ? (canWork() ? '目前只有 Claude 能动手' : '没有能动手的成员，请加入 Claude') : '让 AI 写文件，默认关闭';
@@ -481,8 +483,7 @@ function renderHint() {
   const active = S.members.filter((m) => m.enabled).length;
   $('hint').className = on ? 'listening' : '';
   $('hint').textContent = on ? '正在听，再点一次麦克风结束。识别的文字可以修改，不会自动发送。'
-    : S.room.mode === 'free' && active > 1 ? `AI 会自己聊，最多 ${S.room.talkTurns} 次发言，聊完就停。用 @ 指定谁先说`
-    : S.room.mode === 'auto' && active > 1 && S.room.maxTurns > 1 ? `最多 ${S.room.maxTurns} 次 AI 发言，小问题 1 次` : '预计 1 次 AI 发言';
+    : S.room.mode === 'auto' && active > 1 && S.room.maxTurns > 1 ? `他们会自己讨论，最多 ${S.room.maxTurns} 次发言，谈拢就停` : '预计 1 次 AI 发言';
 }
 
 function renderStatus() { renderHeader(); renderTrack(); renderMembers(); }

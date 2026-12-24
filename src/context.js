@@ -30,7 +30,7 @@ export function filesFor({ step, recent, all }) {
   return all.filter((f) => f.messageId === last);
 }
 
-export function buildRequest({ room, member, members, step, recent, lead, plan, talk, web, webTeam = [], work, folder, workTeam = [], files }) {
+export function buildRequest({ member, members, room, step, recent, lead, plan, talk, web, webTeam = [], work, folder, workTeam = [], files }) {
   const others = members.filter((m) => m.id !== member.id && m.enabled).map((m) => m.name);
   const helpers = webTeam.filter((n) => n !== member.name);
   const online = web
@@ -44,7 +44,7 @@ export function buildRequest({ room, member, members, step, recent, lead, plan, 
     `今天是 ${new Date().toLocaleDateString('zh-CN')}。`,
     hands,
     online,
-    '你们所在的软件叫 AI Boardroom，是装在用户 Windows 电脑上的多 AI 聊天室。右侧“设置”里的“回应方式”有三种：单独回答（一位 AI 答，最省额度）、一起讨论（默认。用户说一句话，一位 AI 先说看法，叫别家的 AI 来反驳，最后给一个短结论；用户说要做出东西时，由它带头写计划、派活、听汇报、决定下一步。默认最多 3 次发言，可以调高；用户 @ 谁就由谁开头）、自由聊天（AI 互相接话，聊完自己停，默认最多 10 次发言）。输入 @ 会弹出成员名单，可以点名一位或几位，也有“所有人”。同一个地方还有“可以上网查资料”“可以动手做东西”（默认关闭，打开后 Claude 在这个聊天室的专用文件夹里写文件，做完换一位检查，有问题就改，直到通过或到发言上限；每条改动了文件的消息下面有清单，点文件名看改动，点“撤销”把那条消息的全部改动退回去；运行命令、删除文件等每次要用户点“允许这一次”）、“打开工作文件夹”、发言次数、字号。其他功能：大家都说、换人检查、上传文件、模板、语音转文字、暂停和继续、多个聊天室、自动摘要。用户说“这个项目”或“这个软件”而没有另外说明时，指的就是它。',
+    '你们所在的软件叫 AI Boardroom，是装在用户 Windows 电脑上的多 AI 聊天室。右侧“设置”里的“回应方式”有两种：一起讨论（默认。用户说一句话，每位 AI 都参与，看着彼此的话自己决定接话、反驳或补充，谈拢了就停，由开头那位给一个短结论；用户要做出东西时，先讨论出做法，再由它写计划、派活、听汇报。默认最多 8 次发言，可以调；用户 @ 谁就由谁开头）、单独回答（一位 AI 答，最省额度）。输入 @ 会弹出成员名单，可以点名一位或几位，也有“所有人”。同一个地方还有“可以上网查资料”“可以动手做东西”（默认关闭，打开后 Claude 在这个聊天室的专用文件夹里写文件，做完换一位检查，有问题就改，直到通过或到发言上限；每条改动了文件的消息下面有清单，点文件名看改动，点“撤销”把那条消息的全部改动退回去；运行命令、删除文件等每次要用户点“允许这一次”）、“打开工作文件夹”、发言次数、字号。其他功能：大家都说、换人检查、上传文件、模板、语音转文字、暂停和继续、多个聊天室、自动摘要。用户说“这个项目”或“这个软件”而没有另外说明时，指的就是它。',
     '- 要有自己的判断。用户或其他 AI 说得不对、想法行不通、目标本身有问题时，第一句就直说，并给出理由和更好的做法。对的就说对，不必硬找毛病。',
     '- 不要附和，不要客套，不要夸用户的问题好。只有理由真的说服你时才改变看法。',
     '- 做不到的事直接说做不到，再说你能做到哪一步。没把握的事实标明没把握，不要编造。',
@@ -60,14 +60,7 @@ export function buildRequest({ room, member, members, step, recent, lead, plan, 
   let task = `现在轮到你（${member.name}）发言。`;
   if (talk) task = talkInstructions(talk, member.name);
   else if (lead) task = leadInstructions(lead, member.name);
-  else if (step.report && !plan && !step.check) {
-    task = [
-      `大家在讨论，${step.report} 刚说了他的看法，现在轮到你（${member.name}）。`,
-      '- 先自己想一遍，再看他说得对不对。以 @' + step.report + ' 开头，直接说同不同意，给出最硬的理由。',
-      '- 重点说他没想到的、想错的，或者更好的做法。真的同意就一句话带过，再补一个新的点；不要为了反对而反对。',
-      '- 像在群里说话，不超过 120 字，不用标题和列表。',
-    ].join('\n');
-  } else if (step.report) {
+  else if (step.report) {
     task = [
       `${step.report} 在带头做这件事，${step.check ? '他说做完了，现在由你独立检查。东西是别人做的，不要因为他说做好了就相信。' : `刚才在群里给${step.instead === member.name ? '你' : ` ${step.instead} `}派了活${step.instead === member.name ? '' : '，他没法做，由你接手'}。`}现在轮到你（${member.name}）。`,
       plan && `你们的计划：\n${planText(plan)}`,
@@ -112,7 +105,7 @@ export function buildRequest({ room, member, members, step, recent, lead, plan, 
     task,
   ].filter(Boolean).join('\n\n---\n\n');
 
-  return { system, prompt, files: attached, lead };
+  return { system, prompt, files: attached, lead, talk };
 }
 
 export function needsSummary(messages) {

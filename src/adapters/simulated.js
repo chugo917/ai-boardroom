@@ -23,12 +23,9 @@ export function createSimulated({ thinkMs = 700, charMs = 25 } = {}) {
     summaryModel: null,
     scripted: true,
     async status() { return { state: 'online', detail: '固定台词，不是真实 AI' }; },
-    async generate({ lead, signal, onDelta }) {
+    async generate({ lead, talk, signal, onDelta }) {
       const line = `【模拟】${LINES[turn++ % LINES.length]}`;
-      const helpers = lead?.turn === 1 ? lead.team.slice(1, lead.limit - 1) : [];
-      const text = !lead ? line
-        : helpers.length ? `<plan>\n[ ] 列出要点（${helpers.join('、')}）\n[ ] 汇总（${lead.team[0]}）\n</plan>\n${line}\n\n${helpers.map((n) => `@${n} 你来估算成本。`).join('\n')}\n<next>${helpers.join('、')}</next>`
-          : `${lead.plan ? `<plan>\n${lead.plan.map((p) => `[x] ${p.text}`).join('\n')}\n</plan>\n` : ''}${line}\n<next>完成</next>`;
+      const text = talk ? `${line}\n<next>谈拢了</next>` : lead ? `${line}\n<next>${lead.turn === 1 ? '讨论' : '完成'}</next>` : line;
       await wait(thinkMs, signal);
       for (const ch of text) {
         await wait(charMs, signal);
